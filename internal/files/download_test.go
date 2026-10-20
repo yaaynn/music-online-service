@@ -37,7 +37,9 @@ func TestDownloadBytes(t *testing.T) {
 
 // TestDownloadChineseName 验证 RFC 5987 形态的附件文件名：
 // 文件名 "歌 曲.mp3"（含中文与空格）→ 响应头含 "filename*=UTF-8''"，
-// 且其携带的文件名是 url.QueryEscape 编码后的 URL 编码值。
+// 且其携带的文件名是 url.PathEscape 编码后的 URL 编码值：
+// RFC 5987 的 ext-value 只认 pct-encoded，"+" 在其中是普通字符而非空格，
+// 因此空格必须编码为 %20（PathEscape），浏览器才能还原出原文件名中的空格。
 func TestDownloadChineseName(t *testing.T) {
 	root := t.TempDir()
 	mustWrite(t, root, "歌 曲.mp3", "song")
@@ -57,9 +59,11 @@ func TestDownloadChineseName(t *testing.T) {
 	if !strings.Contains(cd, "filename*=UTF-8''") {
 		t.Errorf("Content-Disposition 应含 filename*=UTF-8''，实际 %q", cd)
 	}
-	// 断言二：文件名以 URL 编码值出现（逐字按简报形态：url.QueryEscape(文件名)）
-	if want := url.QueryEscape("歌 曲.mp3"); !strings.Contains(cd, want) {
-		t.Errorf("Content-Disposition 应含 URL 编码的文件名 %q，实际 %q", want, cd)
+	// 断言二：文件名以 pct-encoded 形态出现，空格必须是 %20 而非 "+"。
+	// 此处钉死字面量期望值（url.PathEscape("歌 曲.mp3") 的输出），
+	// 避免测试与实现共用同一编码函数而互相印证失去意义。
+	if want := "filename*=UTF-8''%E6%AD%8C%20%E6%9B%B2.mp3"; !strings.Contains(cd, want) {
+		t.Errorf("Content-Disposition 应含 RFC 5987 编码的文件名 %q，实际 %q", want, cd)
 	}
 }
 
