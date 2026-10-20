@@ -55,6 +55,10 @@ password_hash TEXT NOT NULL
 // Verify 校验 username 对应口令是否正确。
 // 用户不存在时返回 (false, nil)（不报错，避免向调用方泄露用户是否存在）；
 // 口令匹配返回 (true, nil)；查询失败返回错误。
+//
+// 注意时序侧信道：用户不存在时本方法直接提前返回，耗时明显短于
+// 真实用户的 bcrypt 比较。该时序差不在本层处理，而由登录层（handler）
+// 对所有失败分支统一执行一次 dummy bcrypt 比较来抹平。
 func (s *Store) Verify(username, password string) (bool, error) {
 	var hash string
 	err := s.db.QueryRow(`SELECT password_hash FROM users WHERE username = ?`, username).Scan(&hash)
@@ -67,7 +71,7 @@ func (s *Store) Verify(username, password string) (bool, error) {
 	}
 
 	// bcrypt 每次哈希带随机盐，比较失败即口令错误；
-	// CompareHashAndPassword 内部耗时与真实哈希一致，天然抗时序侧信道
+	// 与"用户不存在提前返回"之间的时序差由登录层 dummy 比较抹平（见 Verify 文档）
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil {
 		return false, nil
 	}
