@@ -38,6 +38,7 @@ type (
 //   - POST /api/files/move    批量移动：200 返回逐条结果；destDir 命中回收站 403；路径穿越 400
 //   - POST /api/files/trash   批量移入回收站：200 返回逐条结果；src 为回收站根本身 400
 //     （控制者裁决）；src 已位于回收站内 403；路径穿越 400
+//   - GET  /api/files/download 文件下载（RFC 5987 附件头）：路径穿越 400；文件不存在 404
 func NewHandler(root string, lookup TagLookup, mutator *Mutator) http.Handler {
 	mux := http.NewServeMux()
 
@@ -238,6 +239,9 @@ func NewHandler(root string, lookup TagLookup, mutator *Mutator) http.Handler {
 		// 逐条执行并逐条返回结果，单项失败不影响其他项
 		httpx.WriteJSON(w, http.StatusOK, mutator.Trash(req.Paths))
 	})
+
+	// GET /api/files/download：按 query path 下载单个文件（实现在 download.go）
+	mux.Handle("GET /api/files/download", newDownloadHandler(root))
 
 	return mux
 }
