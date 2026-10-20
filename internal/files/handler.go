@@ -59,6 +59,7 @@ type (
 //     未知任务 404；分片序号非法 400
 //   - POST /api/upload/complete 合并落位：200 {path}；缺块 400（消息含缺失块号）；
 //     目标已存在 409（保留分片，可改 filename/path 重发）；未知任务 404；回收站 403
+//
 // 参数 uploads 为分片上传管理器：nil 时三个 upload 端点一律返回 500（功能未装配）。
 func NewHandler(root string, lookup TagLookup, mutator *Mutator, uploads *UploadManager) http.Handler {
 	mux := http.NewServeMux()
