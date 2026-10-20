@@ -46,7 +46,12 @@ func Resolve(root, rel string) (string, error) {
 }
 
 // IsUnderTrash 判断相对路径 rel 是否位于回收站目录内：
-// rel 为 ".trash" 本身，或以 ".trash/" 开头时返回 true。
+// 输入会先做 filepath.Clean（消除 "."、".." 等成分），
+// 再与 ".trash" 比较：等于 ".trash" 本身，或以 ".trash/" 开头时返回 true。
+// 例如 "a/../.trash" 经 Clean 后即 ".trash"，同样返回 true，
+// 以防调用方拿未经清洗的原始用户输入先判回收站、再喂 Resolve 造成绕过。
 func IsUnderTrash(rel string) bool {
-	return rel == TrashDirName || strings.HasPrefix(rel, TrashDirName+"/")
+	// 先清洗再判前缀，保证与 Resolve 的拼接结果一致，杜绝 "a/../.trash" 绕过
+	cleaned := filepath.Clean(rel)
+	return cleaned == TrashDirName || strings.HasPrefix(cleaned, TrashDirName+"/")
 }
