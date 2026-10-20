@@ -131,7 +131,9 @@ func (m *UploadManager) WriteChunk(id string, index int, r io.Reader) error {
 	if err != nil {
 		return fmt.Errorf("写入分片 %d: %w", index, err)
 	}
-	defer f.Close() // 只读句柄用途单一，关闭失败无副作用
+	// f 是 os.Create 打开的写句柄（供 io.Copy 写入分片数据）：
+	// 本地常规文件的 Close 失败极罕见且此时数据语义已不可补救，此处有意忽略关闭错误
+	defer f.Close()
 	if _, err := io.Copy(f, r); err != nil {
 		return fmt.Errorf("写入分片 %d: %w", index, err)
 	}
@@ -145,8 +147,9 @@ func (m *UploadManager) WriteChunk(id string, index int, r io.Reader) error {
 //     消息含缺失块号（handler 转 400 并透传），分片保留可补传；
 //   - 目标已存在 → 包裹 ErrAlreadyExists（handler 转 409），分片保留，
 //     用户可改 filename/path 后重发 complete，绝不静默覆盖；
-//   - 校验全过后按序流式拼接到目标目录下的临时文件，再 rename 原子落位
-//     （临时文件与最终落点同目录，保证 rename 在同一文件系统内原子完成）；
+//   - 校验全过后按序流式拼接到目标目录下 CreateTemp 生成的临时文件
+//     （随机后缀永不与已有文件碰撞，且与最终落点同目录，
+//     保证 rename 在同一文件系统内原子完成），再 rename 原子落位；
 //   - 成功后删除 <dir>/<id>（分片与 meta 一并清除）。
 func (m *UploadManager) Complete(id, path, filename string) (string, error) {
 	if !isUploadID(id) {
@@ -216,14 +219,17 @@ func (m *UploadManager) Complete(id, path, filename string) (string, error) {
 		return "", fmt.Errorf("创建目标目录 %q: %w", path, err)
 	}
 
-	// 按序流式拼接：临时文件放在目标目录内（与最终落点同一文件系统，
-	// rename 才是原子的），写完再 rename 落位，避免半截文件顶替最终名。
-	// 中途任何失败都清掉临时文件，不在用户目录留垃圾
-	tmp := absTarget + ".uploading"
-	out, err := os.Create(tmp)
+	// 按序流式拼接：临时文件用 CreateTemp 在目标目录内生成——
+	//   - 同目录保证与最终落点在同一文件系统，rename 才是原子的；
+	//   - 名字含随机后缀永不碰撞，不会截断目录中恰好名为
+	//     "<filename>.uploading" 的用户已有文件（反目标：绝不覆盖/破坏已有文件）。
+	// 写完再 rename 落位，避免半截文件顶替最终名；
+	// 中途任何失败都按 CreateTemp 返回的具体路径清掉临时文件，不在用户目录留垃圾
+	out, err := os.CreateTemp(absDir, filename+".uploading")
 	if err != nil {
 		return "", fmt.Errorf("创建临时文件: %w", err)
 	}
+	tmp := out.Name()
 	for i := 0; i < meta.TotalChunks; i++ {
 		f, err := os.Open(filepath.Join(upDir, strconv.Itoa(i)+".part"))
 		if err != nil {

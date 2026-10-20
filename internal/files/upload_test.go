@@ -296,6 +296,57 @@ func TestUploadIntoTrashForbidden(t *testing.T) {
 	}
 }
 
+// TestUploadTempNameCollision 钉住审查 Important 缺陷的修复（固定临时名静默覆盖）：
+// 目标目录预置一个恰好名为 "x.mp3.uploading" 的无关文件（内容 "precious"），
+// 走完整 init/写块/complete 后断言：
+//   - 上传成功落位 music/x.mp3，内容按序拼接；
+//   - 预置的 x.mp3.uploading 内容原样保留——既不被截断改写，也不被失败清理删除。
+//
+// 临时名必须改用 CreateTemp 随机后缀，永不与用户已有文件碰撞。
+func TestUploadTempNameCollision(t *testing.T) {
+	root := t.TempDir()
+	cache := t.TempDir()
+	m := NewUploadManager(root, cache)
+
+	// 预置：目标 music/ 下已存在一个名为 x.mp3.uploading 的用户文件
+	mustWrite(t, root, "music/x.mp3.uploading", "precious")
+
+	id, err := m.Init("music", "x.mp3", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.WriteChunk(id, 0, strings.NewReader("AAA")); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.WriteChunk(id, 1, strings.NewReader("BBB")); err != nil {
+		t.Fatal(err)
+	}
+
+	// complete：应成功落位，不受预置的同名 .uploading 文件影响
+	final, err := m.Complete(id, "", "")
+	if err != nil {
+		t.Fatalf("complete 不应报错: %v", err)
+	}
+	if final != "music/x.mp3" {
+		t.Errorf("应落位 music/x.mp3，实际 %q", final)
+	}
+
+	// 上传内容正确落位
+	data, err := os.ReadFile(filepath.Join(root, "music", "x.mp3"))
+	if err != nil || string(data) != "AAABBB" {
+		t.Errorf("music/x.mp3 内容应为 AAABBB，实际: %q, %v", data, err)
+	}
+
+	// 预置的 x.mp3.uploading 原样保留：内容仍为 precious，未被截断也未被删除
+	survivor, err := os.ReadFile(filepath.Join(root, "music", "x.mp3.uploading"))
+	if err != nil {
+		t.Fatalf("预置的 x.mp3.uploading 不应被删除或破坏: %v", err)
+	}
+	if string(survivor) != "precious" {
+		t.Errorf("预置的 x.mp3.uploading 内容应原样保留 precious，实际被改写为: %q", survivor)
+	}
+}
+
 // TestUploadHandlerEndToEnd 验证三个 upload 端点的 HTTP 契约与 JSON 字段名：
 // init → {"uploadId"}；chunk 乱序两片（body 原始字节）→ 200；
 // complete（path/filename 缺省）→ 200 {"path"}，落位内容按序拼接。
