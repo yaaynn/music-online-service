@@ -47,11 +47,28 @@ func Resolve(root, rel string) (string, error) {
 
 // IsUnderTrash 判断相对路径 rel 是否位于回收站目录内：
 // 输入会先做 filepath.Clean（消除 "."、".." 等成分），
-// 再与 ".trash" 比较：等于 ".trash" 本身，或以 ".trash/" 开头时返回 true。
+// 再与 ".trash" 做【大小写不敏感】比较：等于 ".trash" 本身（任意大小写写法，
+// 如 ".TRASH"、".Trash"），或以 ".trash/" 开头（同样任意大小写）时返回 true。
+// 采用 strings.EqualFold 做 fail-closed 处理：macOS 默认 APFS 文件系统大小写不敏感，
+// ".TRASH" 与 ".trash" 会打开同一个真实目录，若按字节精确比较将被浏览接口绕过隔离；
+// 统一按不敏感比较跨平台行为一致（代价是 Linux 上用户自建 ".TRASH" 目录在 Web 界面不可见，可接受）。
 // 例如 "a/../.trash" 经 Clean 后即 ".trash"，同样返回 true，
 // 以防调用方拿未经清洗的原始用户输入先判回收站、再喂 Resolve 造成绕过。
+// 注意 ".trashx" 必须返回 false：EqualFold 只对完整名 ".trash" 或前缀 ".trash/" 生效。
 func IsUnderTrash(rel string) bool {
 	// 先清洗再判前缀，保证与 Resolve 的拼接结果一致，杜绝 "a/../.trash" 绕过
 	cleaned := filepath.Clean(rel)
-	return cleaned == TrashDirName || strings.HasPrefix(cleaned, TrashDirName+"/")
+	n := len(TrashDirName)
+	// 长度不足 ".trash" 不可能命中（".trash" 本身或其子路径长度都 >= n）
+	if len(cleaned) < n {
+		return false
+	}
+	// 前 n 个字节与 ".trash" 大小写不敏感比较，不等则直接排除
+	if !strings.EqualFold(cleaned[:n], TrashDirName) {
+		return false
+	}
+	// 长度恰好相等即为回收站目录本身；
+	// 否则第 n 个字节必须是路径分隔符才算是回收站内部，
+	// 保证 ".trashx" 这类仅前缀相似的名字不被误判
+	return len(cleaned) == n || cleaned[n] == '/'
 }

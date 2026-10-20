@@ -56,17 +56,22 @@ func TestResolve(t *testing.T) {
 
 // TestIsUnderTrash 验证：仅当 rel 为回收站目录本身或位于其下时返回 true。
 // 输入会先经 filepath.Clean，因此含 ".." 的写法若实际落点在回收站内也返回 true。
+// 比较为大小写不敏感（strings.EqualFold）：macOS 默认 APFS 大小写不敏感，
+// ".TRASH" 与 ".trash" 是同一真实目录，按字节精确比较会绕过回收站隔离（fail-closed）。
 func TestIsUnderTrash(t *testing.T) {
 	tests := []struct {
 		rel  string // 待判断的相对路径
 		want bool   // 期望结果
 	}{
-		{".trash", true},         // 回收站目录本身
-		{".trash/a", true},       // 回收站内的内容
-		{".trashx", false},       // 仅前缀相似，不是回收站
-		{"a/.trash", false},      // 嵌套在普通目录下的同名目录不算
-		{"a/../.trash", true},    // Clean 后落点为回收站本身，不得成为绕过缺口
-		{"a/../.trash/x", true},  // Clean 后落点为回收站内部，同理
+		{".trash", true},        // 回收站目录本身
+		{".trash/a", true},      // 回收站内的内容
+		{".TRASH", true},        // 大写变体：APFS 大小写不敏感下与回收站是同一目录，必须拦截
+		{".Trash/x", true},      // 混合大小写变体的子路径，同理拦截
+		{".trashx", false},      // 仅前缀相似，不是回收站
+		{".TRASHX", false},      // 大写变体的"前缀相似"同样不得误判（EqualFold 回归）
+		{"a/.trash", false},     // 嵌套在普通目录下的同名目录不算
+		{"a/../.trash", true},   // Clean 后落点为回收站本身，不得成为绕过缺口
+		{"a/../.trash/x", true}, // Clean 后落点为回收站内部，同理
 	}
 
 	for _, tt := range tests {

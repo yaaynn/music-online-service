@@ -21,15 +21,24 @@ func nilLookup(absPath string) *media.MediaInfo { return nil }
 // TestListBasic 验证目录列表的核心行为：
 // 目录排前、其余按名称字节序升序；size/modTime 与文件系统一致；
 // 桩 lookup 恒返回 nil 时所有条目的 media 字段为 nil。
+// 数据刻意与 os.ReadDir 的天然输出（按文件名字典序返回）冲突：
+//   - 目录 z 的名字字典序最大，ReadDir 会把它排最后，而契约要求目录排最前；
+//   - 文件 B.txt 与 a.txt 同类，字节序要求 'B'(0x42) < 'a'(0x61) 即 B.txt 在前，
+//     而 ReadDir 天然输出恰好相反（a.txt 在 B.txt 前）。
+//
+// 因此若删掉 List 内的排序逻辑，本测试必然失败，"目录在前 + 字节序"规则被真正钉死。
 func TestListBasic(t *testing.T) {
 	root := t.TempDir()
 
-	// 布置条目：目录 a/、3 字节的 b.txt、5 字节的 c.mp3。
+	// 布置条目：目录 z/、2 字节的 B.txt、3 字节的 a.txt、5 字节的 c.mp3。
 	// 创建顺序故意与期望顺序不同，验证排序由 List 自身保证。
-	if err := os.Mkdir(filepath.Join(root, "a"), 0o755); err != nil {
+	if err := os.Mkdir(filepath.Join(root, "z"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "b.txt"), []byte("abc"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("abc"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "B.txt"), []byte("up"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "c.mp3"), []byte("music"), 0o644); err != nil {
@@ -41,8 +50,8 @@ func TestListBasic(t *testing.T) {
 		t.Fatalf("列出根目录不应报错: %v", err)
 	}
 
-	// 期望顺序：目录在前，其余按名称字节序升序
-	wantNames := []string{"a", "b.txt", "c.mp3"}
+	// 期望顺序：目录在前，其余按名称字节序升序（B.txt 的 'B' 字节小于 a.txt 的 'a'）
+	wantNames := []string{"z", "B.txt", "a.txt", "c.mp3"}
 	if len(entries) != len(wantNames) {
 		t.Fatalf("应返回 %d 个条目，实际 %d 个: %+v", len(wantNames), len(entries), entries)
 	}
@@ -52,16 +61,16 @@ func TestListBasic(t *testing.T) {
 		}
 	}
 
-	// isDir 断言：a 是目录，其余是文件
+	// isDir 断言：z 是目录，其余是文件
 	if !entries[0].IsDir {
-		t.Error(`条目 "a" 应标记为目录`)
+		t.Error(`条目 "z" 应标记为目录`)
 	}
-	if entries[1].IsDir || entries[2].IsDir {
-		t.Error(`条目 "b.txt"/"c.mp3" 不应标记为目录`)
+	if entries[1].IsDir || entries[2].IsDir || entries[3].IsDir {
+		t.Error(`条目 "B.txt"/"a.txt"/"c.mp3" 不应标记为目录`)
 	}
 
 	// size/modTime 断言：与 os.Stat 结果一致
-	for _, name := range []string{"b.txt", "c.mp3"} {
+	for _, name := range []string{"B.txt", "a.txt", "c.mp3"} {
 		info, err := os.Stat(filepath.Join(root, name))
 		if err != nil {
 			t.Fatal(err)
@@ -114,15 +123,46 @@ func TestListHidesTrash(t *testing.T) {
 	}
 }
 
-// TestListRejectsTrashPath 验证 rel 命中回收站（含 Clean 后落点在回收站内的写法）时
-// List 返回 ErrTrashPath 错误——handler 层据此转换为 404。
+// TestListHidesTrashCaseVariants 验证根目录列表对回收站名做大小写不敏感隐藏：
+// 创建 ".TRASH"（macOS 大小写不敏感 APFS 下即真实回收站目录；Linux 上是独立目录），
+// 根列表同样必须隐藏它——与 IsUnderTrash 的 fail-closed 语义保持一致。
+func TestListHidesTrashCaseVariants(t *testing.T) {
+	root := t.TempDir()
+
+	// 用大写变体名建目录：两种文件系统下本测试都验证 EqualFold 隐藏逻辑
+	if err := os.Mkdir(filepath.Join(root, ".TRASH"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	entries, err := List(root, "", nilLookup)
+	if err != nil {
+		t.Fatalf("列出根目录不应报错: %v", err)
+	}
+
+	if len(entries) != 1 || entries[0].Name != "x" {
+		t.Fatalf("根列表应隐藏大小写变体 .TRASH，只含普通目录 x，实际: %+v", entries)
+	}
+}
+
+// TestListRejectsTrashPath 验证 rel 命中回收站（含 Clean 后落点在回收站内的写法、
+// 以及 ".TRASH"/".Trash" 等大小写变体）时 List 返回 ErrTrashPath 错误——
+// handler 层据此转换为 404。
 func TestListRejectsTrashPath(t *testing.T) {
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, TrashDirName), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	for _, rel := range []string{TrashDirName, TrashDirName + "/a.mp3", "x/../" + TrashDirName} {
+	for _, rel := range []string{
+		TrashDirName,
+		TrashDirName + "/a.mp3",
+		"x/../" + TrashDirName,
+		".TRASH",       // 大写变体：APFS 大小写不敏感下会打开真实回收站，必须拒绝
+		".Trash/a.mp3", // 混合大小写变体的子路径，同理拒绝
+	} {
 		entries, err := List(root, rel, nilLookup)
 		if err == nil {
 			t.Fatalf("List(%q) 应返回错误，实际返回条目: %+v", rel, entries)
@@ -157,6 +197,7 @@ func TestHandlerFiles(t *testing.T) {
 	}{
 		{name: "缺省path列出根目录", query: "", status: http.StatusOK},
 		{name: "回收站路径404", query: "?path=.trash", status: http.StatusNotFound},
+		{name: "回收站大小写变体404", query: "?path=.TRASH", status: http.StatusNotFound},
 		{name: "穿越路径400", query: "?path=../x", status: http.StatusBadRequest},
 		{name: "不存在的目录404", query: "?path=nope", status: http.StatusNotFound},
 	}

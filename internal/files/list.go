@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"music-online-service/internal/media"
@@ -63,7 +64,10 @@ func List(root, rel string, lookup TagLookup) ([]Entry, error) {
 	// 根目录判定：空串、"." 及 "./" 等写法经 Clean 后均为 "."；此时隐藏回收站
 	atRoot := filepath.Clean(rel) == "."
 	for _, d := range dirents {
-		if atRoot && d.Name() == TrashDirName {
+		// 隐藏判定用大小写不敏感比较（strings.EqualFold），与 IsUnderTrash 的
+		// fail-closed 语义一致：macOS 默认 APFS 大小写不敏感，".TRASH" 与 ".trash"
+		// 是同一真实目录，按字节精确比较会让回收站内容从正常浏览接口泄露
+		if atRoot && strings.EqualFold(d.Name(), TrashDirName) {
 			continue
 		}
 
