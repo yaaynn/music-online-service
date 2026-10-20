@@ -90,6 +90,20 @@ func TestLoginBad(t *testing.T) {
 	}
 }
 
+// TestLoginUnknownUser 验证：未知用户登录与口令错误登录（TestLoginBad）
+// 的响应完全一致——均为 401 + 相同错误体，不泄露"用户是否存在"。
+func TestLoginUnknownUser(t *testing.T) {
+	h := newHandlerEnv(t)
+
+	rec := postJSON(t, h, "/api/auth/login", `{"username":"nobody","password":"whatever123"}`)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("状态码应为 401，实际 %d", rec.Code)
+	}
+	if got := rec.Body.String(); got != `{"error":"用户名或密码错误"}` {
+		t.Fatalf("响应体应为 %q，实际 %q", `{"error":"用户名或密码错误"}`, got)
+	}
+}
+
 // TestLogout 验证：登出返回 200，且 Set-Cookie 将 mos_token 置空并立即过期（MaxAge<0）。
 func TestLogout(t *testing.T) {
 	h := newHandlerEnv(t)

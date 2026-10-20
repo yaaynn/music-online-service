@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 )
@@ -41,6 +42,32 @@ func TestAddAndVerify(t *testing.T) {
 	}
 	if ok {
 		t.Fatal("Verify(alice, wrong) 应为 false，实际为 true")
+	}
+}
+
+// TestAuthenticate 验证登录路径的 Authenticate 语义：
+// 正确口令返回 nil；口令错误与用户不存在均返回同一哨兵错误 ErrInvalidCredentials
+//（两者不可区分原因），且错误非 nil 满足"任何失败都返回错误"的契约。
+func TestAuthenticate(t *testing.T) {
+	s := openTestStore(t)
+
+	if err := s.AddUser("alice", "pw123456"); err != nil {
+		t.Fatalf("AddUser(alice): %v", err)
+	}
+
+	// 正确口令应通过
+	if err := s.Authenticate("alice", "pw123456"); err != nil {
+		t.Fatalf("Authenticate(alice, 正确密码) 应为 nil，实际: %v", err)
+	}
+
+	// 口令错误应返回 ErrInvalidCredentials
+	if err := s.Authenticate("alice", "wrong-pass"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("Authenticate(alice, 错误密码) 应返回 ErrInvalidCredentials，实际: %v", err)
+	}
+
+	// 用户不存在也应返回相同的 ErrInvalidCredentials（与口令错误不可区分）
+	if err := s.Authenticate("nobody", "pw123456"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("Authenticate(nobody) 应返回 ErrInvalidCredentials，实际: %v", err)
 	}
 }
 

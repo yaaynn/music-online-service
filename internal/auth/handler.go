@@ -1,17 +1,12 @@
 package auth
 
 import (
+	"errors"
 	"net/http"
 	"time"
 
-	"golang.org/x/crypto/bcrypt"
-
 	"music-online-service/internal/httpx"
 )
-
-// dummyBcryptHash 是登录失败分支用于 dummy 比较的固定 bcrypt 哈希（对应明文无意义）。
-// 让"用户不存在"与"口令错误"两类失败分支的耗时一致，抹平时序差、防止用户枚举。
-const dummyBcryptHash = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
 
 // loginRequest 是登录接口的请求体结构。
 type loginRequest struct {
@@ -45,16 +40,17 @@ func NewHandler(store *Store, secret string, ttl time.Duration) http.Handler {
 			return
 		}
 
-		ok, err := store.Verify(req.Username, req.Password)
+		// 等时化的凭证校验由 Authenticate 承担：两类凭证失败各执行恰好一次
+		// bcrypt 比较，且统一返回 ErrInvalidCredentials，此处据此区分响应类别
+		err := store.Authenticate(req.Username, req.Password)
 		if err != nil {
-			// 存储层故障属服务器内部错误，不区分用户名/密码细节
+			if errors.Is(err, ErrInvalidCredentials) {
+				// 凭证类失败（用户不存在/口令错误）统一 401，不区分具体原因
+				httpx.WriteErr(w, http.StatusUnauthorized, "用户名或密码错误")
+				return
+			}
+			// 存储层等其他故障属服务器内部错误
 			httpx.WriteErr(w, http.StatusInternalServerError, "登录失败")
-			return
-		}
-		if !ok {
-			// 失败分支统一补一次 dummy bcrypt 比较，使"用户不存在"与"口令错误"耗时一致
-			_ = bcrypt.CompareHashAndPassword([]byte(dummyBcryptHash), []byte(req.Password))
-			httpx.WriteErr(w, http.StatusUnauthorized, "用户名或密码错误")
 			return
 		}
 
