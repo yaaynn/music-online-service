@@ -18,7 +18,7 @@ func TestDownloadBytes(t *testing.T) {
 	mustWrite(t, root, "music/hello.txt", "hello")
 
 	// 仅测下载（只读），mutator 传 nil 即可
-	h := NewHandler(root, nilLookup, nil)
+	h := NewHandler(root, nilLookup, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/files/download?path=music/hello.txt", nil)
 	rec := httptest.NewRecorder()
@@ -44,7 +44,7 @@ func TestDownloadChineseName(t *testing.T) {
 	root := t.TempDir()
 	mustWrite(t, root, "歌 曲.mp3", "song")
 
-	h := NewHandler(root, nilLookup, nil)
+	h := NewHandler(root, nilLookup, nil, nil)
 
 	// 查询串中的中文与空格需按 URL 编码传递，服务端 Query().Get 会解码回原名
 	req := httptest.NewRequest(http.MethodGet, "/api/files/download?path="+url.QueryEscape("歌 曲.mp3"), nil)
@@ -73,7 +73,7 @@ func TestDownloadEscape(t *testing.T) {
 	root := t.TempDir()
 	mustWrite(t, root, "hello.txt", "hello")
 
-	h := NewHandler(root, nilLookup, nil)
+	h := NewHandler(root, nilLookup, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/files/download?path=../x", nil)
 	rec := httptest.NewRecorder()
@@ -92,7 +92,7 @@ func TestDownloadUnauthed(t *testing.T) {
 	mustWrite(t, root, "hello.txt", "hello")
 
 	// 与真实装配一致：整个 NewHandler 的 mux 外套 RequireAuth（任意测试密钥即可）
-	h := auth.RequireAuth("test-secret", NewHandler(root, nilLookup, nil))
+	h := auth.RequireAuth("test-secret", NewHandler(root, nilLookup, nil, nil))
 
 	req := httptest.NewRequest(http.MethodGet, "/api/files/download?path=hello.txt", nil)
 	rec := httptest.NewRecorder()

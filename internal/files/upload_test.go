@@ -1,0 +1,367 @@
+package files
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// TestUploadEndToEnd 验证分片上传的完整闭环（简报钉死的取值）：
+// init(path="music",filename="x.mp3",totalChunks=3) → 乱序写 chunk 2/0/1
+// （"CCC"/"AAA"/"BBB"）→ complete（path/filename 均缺省，回退 init 值）→
+// 目标 music/x.mp3 内容为 "AAABBBCCC"，任务临时目录被清除。
+func TestUploadEndToEnd(t *testing.T) {
+	root := t.TempDir()
+	cache := t.TempDir()
+	m := NewUploadManager(root, cache)
+
+	// init：建任务，返回 32 位 hex 的 uploadId
+	id, err := m.Init("music", "x.mp3", 3)
+	if err != nil {
+		t.Fatalf("Init 不应报错: %v", err)
+	}
+	if len(id) != 32 {
+		t.Fatalf("uploadId 应为 32 字符 hex，实际 %q", id)
+	}
+	// init 快照已落盘：meta.json 存在于任务目录内
+	if _, err := os.Stat(filepath.Join(cache, "uploads", id, "meta.json")); err != nil {
+		t.Fatalf("meta.json 应已写入任务目录: %v", err)
+	}
+
+	// 乱序写分片：先 2 号、再 0 号、最后 1 号
+	for _, c := range []struct {
+		index int
+		body  string
+	}{{2, "CCC"}, {0, "AAA"}, {1, "BBB"}} {
+		if err := m.WriteChunk(id, c.index, strings.NewReader(c.body)); err != nil {
+			t.Fatalf("写分片 %d 不应报错: %v", c.index, err)
+		}
+	}
+
+	// complete：path/filename 缺省 → 回退 meta.json 的 init 值
+	final, err := m.Complete(id, "", "")
+	if err != nil {
+		t.Fatalf("complete 不应报错: %v", err)
+	}
+	if final != "music/x.mp3" {
+		t.Errorf("应返回落位相对路径 music/x.mp3，实际 %q", final)
+	}
+
+	// 按序拼接正确：乱序上传的 0/1/2 号片拼出 "AAABBBCCC"
+	data, err := os.ReadFile(filepath.Join(root, "music", "x.mp3"))
+	if err != nil || string(data) != "AAABBBCCC" {
+		t.Errorf("music/x.mp3 内容应为 AAABBBCCC，实际: %q, %v", data, err)
+	}
+
+	// 临时目录被清除：任务目录消失，uploads/ 下不留任何残留
+	if _, err := os.Stat(filepath.Join(cache, "uploads", id)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("任务目录 %s 应已删除，实际 Stat: %v", id, err)
+	}
+	entries, err := os.ReadDir(filepath.Join(cache, "uploads"))
+	if err != nil {
+		t.Fatalf("读取 uploads 目录不应报错: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("uploads 目录应已清空，实际残留 %d 项", len(entries))
+	}
+}
+
+// TestUploadMissingChunk 验证缺块 complete 的行为：
+// 只写 0/2 号片 → complete 报错且消息含缺失块号 1（handler 转 400）；
+// 分片保留，补传 1 号片后重发 complete 即成功（断点续传能力）。
+func TestUploadMissingChunk(t *testing.T) {
+	root := t.TempDir()
+	cache := t.TempDir()
+	m := NewUploadManager(root, cache)
+
+	id, err := m.Init("music", "x.mp3", 3)
+	if err != nil {
+		t.Fatalf("Init 不应报错: %v", err)
+	}
+	// 只写 0 号与 2 号片，缺 1 号
+	if err := m.WriteChunk(id, 0, strings.NewReader("AAA")); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.WriteChunk(id, 2, strings.NewReader("CCC")); err != nil {
+		t.Fatal(err)
+	}
+
+	// 管理器层：报错且消息含缺失块号 1
+	if _, err := m.Complete(id, "", ""); err == nil {
+		t.Fatal("缺块 complete 应报错")
+	} else if !strings.Contains(err.Error(), "1") {
+		t.Errorf("错误信息应含缺失块号 1，实际 %q", err.Error())
+	}
+
+	// 分片保留：缺块失败后任务目录仍在（可补传续传）
+	if _, err := os.Stat(filepath.Join(cache, "uploads", id)); err != nil {
+		t.Errorf("缺块失败后任务目录应保留: %v", err)
+	}
+
+	// 补传 1 号片后重发 complete → 成功落位
+	if err := m.WriteChunk(id, 1, strings.NewReader("BBB")); err != nil {
+		t.Fatal(err)
+	}
+
+	// handler 层：complete 缺省字段回退 init 值，返回 200 {"path":"music/x.mp3"}
+	h := NewHandler(root, nilLookup, NewMutator(root), m)
+	rec := postJSON(h, "/api/upload/complete", fmt.Sprintf(`{"uploadId":%q}`, id))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("补传后 complete 应 200，实际 %d，body: %s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("complete 响应体应为 JSON 对象: %v\nbody: %s", err, rec.Body.String())
+	}
+	if resp["path"] != "music/x.mp3" {
+		t.Errorf("complete 响应 path 应为 music/x.mp3，实际: %v", resp["path"])
+	}
+	data, err := os.ReadFile(filepath.Join(root, "music", "x.mp3"))
+	if err != nil || string(data) != "AAABBBCCC" {
+		t.Errorf("补传后落位内容应为 AAABBBCCC，实际: %q, %v", data, err)
+	}
+
+	// handler 层：缺块 complete → 400 且 body 含缺失块号（用新任务验证）
+	id2, err := m.Init("music", "y.mp3", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.WriteChunk(id2, 0, strings.NewReader("A")); err != nil {
+		t.Fatal(err)
+	}
+	rec = postJSON(h, "/api/upload/complete", fmt.Sprintf(`{"uploadId":%q}`, id2))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("缺块 complete 应 400，实际 %d，body: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "1") {
+		t.Errorf("400 响应体应含缺失块号 1，实际: %s", rec.Body.String())
+	}
+}
+
+// TestUploadTargetExists 验证目标已存在的冲突行为（控制者裁决：绝不静默覆盖）：
+// complete 报错（handler 转 409），临时分片保留；改 filename 重发 complete 即成功。
+func TestUploadTargetExists(t *testing.T) {
+	root := t.TempDir()
+	cache := t.TempDir()
+	m := NewUploadManager(root, cache)
+	mustWrite(t, root, "music/x.mp3", "keep") // 目标已存在
+
+	id, err := m.Init("music", "x.mp3", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.WriteChunk(id, 0, strings.NewReader("AAA")); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.WriteChunk(id, 1, strings.NewReader("BBB")); err != nil {
+		t.Fatal(err)
+	}
+
+	// 管理器层：报 ErrAlreadyExists，目标不被覆盖，分片保留
+	if _, err := m.Complete(id, "", ""); !errors.Is(err, ErrAlreadyExists) {
+		t.Fatalf("目标已存在应包裹 ErrAlreadyExists，实际: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "music", "x.mp3"))
+	if err != nil || string(data) != "keep" {
+		t.Errorf("已有文件不应被覆盖，内容应仍为 keep，实际: %q, %v", data, err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := os.Stat(filepath.Join(cache, "uploads", id, fmt.Sprintf("%d.part", i))); err != nil {
+			t.Errorf("冲突后分片 %d 应保留: %v", i, err)
+		}
+	}
+
+	// handler 层：409，错误消息与契约钉死
+	h := NewHandler(root, nilLookup, NewMutator(root), m)
+	rec := postJSON(h, "/api/upload/complete", fmt.Sprintf(`{"uploadId":%q}`, id))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("目标已存在应 409，实际 %d，body: %s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("409 响应体应为 JSON 对象: %v\nbody: %s", err, rec.Body.String())
+	}
+	if resp["error"] != "目标已存在" {
+		t.Errorf("409 响应 error 应为 \"目标已存在\"，实际: %v", resp["error"])
+	}
+
+	// 改 filename 重发 complete → 落位 music/y.mp3，原 x.mp3 原封不动
+	final, err := m.Complete(id, "", "y.mp3")
+	if err != nil {
+		t.Fatalf("改 filename 重试不应报错: %v", err)
+	}
+	if final != "music/y.mp3" {
+		t.Errorf("重试应落位 music/y.mp3，实际 %q", final)
+	}
+	data, err = os.ReadFile(filepath.Join(root, "music", "y.mp3"))
+	if err != nil || string(data) != "AAABBB" {
+		t.Errorf("music/y.mp3 内容应为 AAABBB，实际: %q, %v", data, err)
+	}
+	if data, err = os.ReadFile(filepath.Join(root, "music", "x.mp3")); err != nil || string(data) != "keep" {
+		t.Errorf("music/x.mp3 不应被覆盖，实际: %q, %v", data, err)
+	}
+	// 重试成功后任务目录被清除
+	if _, err := os.Stat(filepath.Join(cache, "uploads", id)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("重试成功后任务目录应删除，实际 Stat: %v", err)
+	}
+}
+
+// TestUploadUnknownID 验证未知/非法任务 id 的处理：
+// 写分片用不存在的随机 id → 报 fs.ErrNotExist（handler 转 404）；
+// 穿越形态的 id 同样拒绝，且不得在缓存目录之外留下任何写入痕迹。
+func TestUploadUnknownID(t *testing.T) {
+	root := t.TempDir()
+	cache := t.TempDir()
+	m := NewUploadManager(root, cache)
+
+	bad := "0123456789abcdef0123456789abcdef" // 形态合法但不存在的 id
+	if err := m.WriteChunk(bad, 0, strings.NewReader("X")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("未知 id 写分片应包裹 fs.ErrNotExist，实际: %v", err)
+	}
+	// 穿越形态 id：fail-closed 拒绝，且缓存目录外无写入痕迹
+	if err := m.WriteChunk("../evil", 0, strings.NewReader("X")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("穿越形态 id 应按任务不存在拒绝，实际: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cache, "evil")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("穿越 id 不得在缓存目录外创建路径: %v", err)
+	}
+
+	// handler 层：chunk 端点未知 id → 404
+	h := NewHandler(root, nilLookup, nil, m)
+	req := httptest.NewRequest(http.MethodPost, "/api/upload/chunk?uploadId="+bad+"&index=0", strings.NewReader("X"))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("chunk 未知 id 应 404，实际 %d，body: %s", rec.Code, rec.Body.String())
+	}
+
+	// handler 层：complete 未知 id → 404
+	rec = postJSON(h, "/api/upload/complete", fmt.Sprintf(`{"uploadId":%q}`, bad))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("complete 未知 id 应 404，实际 %d，body: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestUploadIntoTrashForbidden 验证上传目标禁入回收站（控制者裁决：
+// IsUnderTrash 命中（含回收站根本身）一律 403"禁止移入回收站"）：
+// init path=".trash" → 报错（handler 转 403）；complete 改道回收站同样 403
+// 且分片保留。
+func TestUploadIntoTrashForbidden(t *testing.T) {
+	root := t.TempDir()
+	cache := t.TempDir()
+	m := NewUploadManager(root, cache)
+
+	// 管理器层：init 目标为回收站根 → 报错
+	if _, err := m.Init(".trash", "x.mp3", 1); err == nil {
+		t.Fatal("init path=.trash 应报错")
+	}
+
+	// handler 层：init path=".trash" → 403
+	h := NewHandler(root, nilLookup, nil, m)
+	rec := postJSON(h, "/api/upload/init", `{"path":".trash","filename":"x.mp3","totalChunks":1}`)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("init path=.trash 应 403，实际 %d，body: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "禁止移入回收站") {
+		t.Errorf("403 响应应含 \"禁止移入回收站\"，实际: %s", rec.Body.String())
+	}
+
+	// 大小写变体写法同样拦截（fail-closed，与回收站判定语义一致）
+	rec = postJSON(h, "/api/upload/init", `{"path":".TRASH/x","filename":"x.mp3","totalChunks":1}`)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("init path=.TRASH/x 应 403，实际 %d，body: %s", rec.Code, rec.Body.String())
+	}
+
+	// complete 用 path 覆盖改道回收站：同样 403，且分片保留（可改回重试）
+	id, err := m.Init("music", "x.mp3", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.WriteChunk(id, 0, strings.NewReader("A")); err != nil {
+		t.Fatal(err)
+	}
+	rec = postJSON(h, "/api/upload/complete", fmt.Sprintf(`{"uploadId":%q,"path":".trash"}`, id))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("complete 改道回收站应 403，实际 %d，body: %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(cache, "uploads", id)); err != nil {
+		t.Errorf("被拒的 complete 不应清理任务目录: %v", err)
+	}
+}
+
+// TestUploadHandlerEndToEnd 验证三个 upload 端点的 HTTP 契约与 JSON 字段名：
+// init → {"uploadId"}；chunk 乱序两片（body 原始字节）→ 200；
+// complete（path/filename 缺省）→ 200 {"path"}，落位内容按序拼接。
+func TestUploadHandlerEndToEnd(t *testing.T) {
+	root := t.TempDir()
+	cache := t.TempDir()
+	h := NewHandler(root, nilLookup, NewMutator(root), NewUploadManager(root, cache))
+
+	// init：200 且响应含 uploadId 字段（契约字段名钉死）
+	rec := postJSON(h, "/api/upload/init", `{"path":"music","filename":"y.mp3","totalChunks":2}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("init 应 200，实际 %d，body: %s", rec.Code, rec.Body.String())
+	}
+	var initResp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &initResp); err != nil {
+		t.Fatalf("init 响应体应为 JSON 对象: %v\nbody: %s", err, rec.Body.String())
+	}
+	id, ok := initResp["uploadId"].(string)
+	if !ok || id == "" {
+		t.Fatalf("init 响应应含非空 uploadId 字段: %v", initResp)
+	}
+
+	// chunk：乱序写 1 号、0 号，body 为原始字节（不经 JSON）
+	rec = postJSON(h, "/api/upload/chunk?uploadId="+id+"&index=1", "BBB")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("chunk 写 1 号片应 200，实际 %d，body: %s", rec.Code, rec.Body.String())
+	}
+	rec = postJSON(h, "/api/upload/chunk?uploadId="+id+"&index=0", "AAA")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("chunk 写 0 号片应 200，实际 %d，body: %s", rec.Code, rec.Body.String())
+	}
+
+	// complete：path/filename 缺省 → 回退 init 值，200 {"path":"music/y.mp3"}
+	rec = postJSON(h, "/api/upload/complete", fmt.Sprintf(`{"uploadId":%q}`, id))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("complete 应 200，实际 %d，body: %s", rec.Code, rec.Body.String())
+	}
+	var compResp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &compResp); err != nil {
+		t.Fatalf("complete 响应体应为 JSON 对象: %v\nbody: %s", err, rec.Body.String())
+	}
+	if compResp["path"] != "music/y.mp3" {
+		t.Errorf("complete 响应 path 应为 music/y.mp3，实际: %v", compResp["path"])
+	}
+	data, err := os.ReadFile(filepath.Join(root, "music", "y.mp3"))
+	if err != nil || string(data) != "AAABBB" {
+		t.Errorf("music/y.mp3 内容应为 AAABBB，实际: %q, %v", data, err)
+	}
+}
+
+// TestUploadDisabled 验证 uploads 未装配（nil）时三个 upload 端点一律 500：
+// 其余端点不受影响（对照一个 files 端点仍正常）。
+func TestUploadDisabled(t *testing.T) {
+	root := t.TempDir()
+	h := NewHandler(root, nilLookup, nil, nil)
+
+	if rec := postJSON(h, "/api/upload/init", `{"path":"m","filename":"x","totalChunks":1}`); rec.Code != http.StatusInternalServerError {
+		t.Errorf("uploads=nil 时 init 应 500，实际 %d", rec.Code)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/upload/chunk?uploadId=x&index=0", strings.NewReader("X"))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("uploads=nil 时 chunk 应 500，实际 %d", rec.Code)
+	}
+	if rec := postJSON(h, "/api/upload/complete", `{}`); rec.Code != http.StatusInternalServerError {
+		t.Errorf("uploads=nil 时 complete 应 500，实际 %d", rec.Code)
+	}
+}

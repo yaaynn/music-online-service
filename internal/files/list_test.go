@@ -189,7 +189,7 @@ func TestHandlerFiles(t *testing.T) {
 	}
 
 	// 本文件只测 GET 浏览，不涉及变更操作，mutator 传 nil 即可
-	h := NewHandler(root, nilLookup, nil)
+	h := NewHandler(root, nilLookup, nil, nil)
 
 	cases := []struct {
 		name   string

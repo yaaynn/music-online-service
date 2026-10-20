@@ -166,7 +166,7 @@ func TestMoveFromTrashAllowed(t *testing.T) {
 func TestMoveIntoTrashForbidden(t *testing.T) {
 	root := t.TempDir()
 	mustWrite(t, root, "f.txt", "keep")
-	h := NewHandler(root, nilLookup, NewMutator(root))
+	h := NewHandler(root, nilLookup, NewMutator(root), nil)
 
 	rec := postJSON(h, "/api/files/move", `{"paths":["f.txt"],"destDir":".trash"}`)
 	if rec.Code != http.StatusForbidden {
@@ -239,7 +239,7 @@ func TestRenameConflict(t *testing.T) {
 	}
 
 	// Handler 层：同一冲突 → 409，错误消息与契约钉死
-	h := NewHandler(root, nilLookup, NewMutator(root))
+	h := NewHandler(root, nilLookup, NewMutator(root), nil)
 	rec := postJSON(h, "/api/files/rename", `{"path":"a.txt","newName":"b.txt"}`)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("rename 撞已有目标应返回 409，实际 %d，body: %s", rec.Code, rec.Body.String())
@@ -262,7 +262,7 @@ func TestHandlerMutate(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "m"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	h := NewHandler(root, nilLookup, NewMutator(root))
+	h := NewHandler(root, nilLookup, NewMutator(root), nil)
 
 	// mkdir：首次 200，目录真实存在；重复 409
 	if rec := postJSON(h, "/api/files/mkdir", `{"path":"newdir"}`); rec.Code != http.StatusOK {

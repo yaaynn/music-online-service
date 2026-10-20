@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"music-online-service/internal/httpx"
 )
@@ -27,6 +28,19 @@ type (
 	trashRequest struct {
 		Paths []string `json:"paths"`
 	}
+	// 分片上传端点的请求体结构：init 为 {path,filename,totalChunks}；
+	// complete 为 {uploadId,path?,filename?}（path/filename 可选，空串回退 init 值）。
+	// chunk 端点没有请求体结构：body 是原始字节流，直接流式交给 UploadManager。
+	uploadInitRequest struct {
+		Path        string `json:"path"`
+		Filename    string `json:"filename"`
+		TotalChunks int    `json:"totalChunks"`
+	}
+	uploadCompleteRequest struct {
+		UploadID string `json:"uploadId"`
+		Path     string `json:"path"`
+		Filename string `json:"filename"`
+	}
 )
 
 // NewHandler 创建文件路由处理器，注册（带 /api 前缀）：
@@ -39,7 +53,14 @@ type (
 //   - POST /api/files/trash   批量移入回收站：200 返回逐条结果；src 为回收站根本身 400
 //     （控制者裁决）；src 已位于回收站内 403；路径穿越 400
 //   - GET  /api/files/download 文件下载（RFC 5987 附件头）：路径穿越 400；文件不存在 404
-func NewHandler(root string, lookup TagLookup, mutator *Mutator) http.Handler {
+//   - POST /api/upload/init    分片上传建任务：200 {uploadId}；path 命中回收站 403；
+//     路径/文件名非法 400；uploads 未装配 500
+//   - POST /api/upload/chunk   写分片（body 原始字节，流式落盘不限大小）：200；
+//     未知任务 404；分片序号非法 400
+//   - POST /api/upload/complete 合并落位：200 {path}；缺块 400（消息含缺失块号）；
+//     目标已存在 409（保留分片，可改 filename/path 重发）；未知任务 404；回收站 403
+// 参数 uploads 为分片上传管理器：nil 时三个 upload 端点一律返回 500（功能未装配）。
+func NewHandler(root string, lookup TagLookup, mutator *Mutator, uploads *UploadManager) http.Handler {
 	mux := http.NewServeMux()
 
 	// 目录浏览：按错误类别映射状态码（400 路径非法 / 404 不存在 / 500 读取失败）
@@ -242,6 +263,115 @@ func NewHandler(root string, lookup TagLookup, mutator *Mutator) http.Handler {
 
 	// GET /api/files/download：按 query path 下载单个文件（实现在 download.go）
 	mux.Handle("GET /api/files/download", newDownloadHandler(root))
+
+	// POST /api/upload/init：分片上传建任务，返回 {uploadId}
+	mux.HandleFunc("POST /api/upload/init", func(w http.ResponseWriter, r *http.Request) {
+		// 上传功能未装配时拒绝，避免空指针 panic
+		if uploads == nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, "上传功能未启用")
+			return
+		}
+		var req uploadInitRequest
+		if err := httpx.ReadJSON(r, &req); err != nil {
+			httpx.WriteErr(w, http.StatusBadRequest, "请求体非法")
+			return
+		}
+		// 分片总数预检：非正数没有意义（0 片会绕过 complete 的齐全校验拼出空文件）
+		if req.TotalChunks <= 0 {
+			httpx.WriteErr(w, http.StatusBadRequest, "分片总数非法")
+			return
+		}
+		// 回收站前置拦截（控制者裁决）：IsUnderTrash 先 Clean 再大小写不敏感比较，
+		// 回收站根本身（".trash"/".TRASH"）与回收站内路径一律 403"禁止移入回收站"
+		if IsUnderTrash(req.Path) {
+			httpx.WriteErr(w, http.StatusForbidden, "禁止移入回收站")
+			return
+		}
+		id, err := uploads.Init(req.Path, req.Filename, req.TotalChunks)
+		if err != nil {
+			switch {
+			case errors.Is(err, ErrTrashPath):
+				// 库级兜底命中的回收站拦截，与前置拦截同一处置
+				httpx.WriteErr(w, http.StatusForbidden, "禁止移入回收站")
+			case errors.Is(err, ErrInvalidPath):
+				// 路径穿越/绝对路径，或文件名退化为目录引用名
+				httpx.WriteErr(w, http.StatusBadRequest, "路径或文件名非法")
+			default:
+				httpx.WriteErr(w, http.StatusInternalServerError, "初始化上传失败")
+			}
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]string{"uploadId": id})
+	})
+
+	// POST /api/upload/chunk：写一个分片，body 为原始字节流
+	mux.HandleFunc("POST /api/upload/chunk", func(w http.ResponseWriter, r *http.Request) {
+		if uploads == nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, "上传功能未启用")
+			return
+		}
+		// 分片是原始字节流（单片可远大于 1 MiB），不经 ReadJSON、不设大小上限，
+		// 直接把请求体流式交给 UploadManager 落盘
+		id := r.URL.Query().Get("uploadId")
+		index, err := strconv.Atoi(r.URL.Query().Get("index"))
+		if err != nil || index < 0 {
+			httpx.WriteErr(w, http.StatusBadRequest, "分片序号非法")
+			return
+		}
+		if err := uploads.WriteChunk(id, index, r.Body); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				// id 非法或任务不存在（init 未发生/已被清理），不泄露形态差异
+				httpx.WriteErr(w, http.StatusNotFound, "上传任务不存在")
+				return
+			}
+			httpx.WriteErr(w, http.StatusInternalServerError, "写入分片失败")
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	// POST /api/upload/complete：合并分片并原子落位，返回 {"path": 落位相对路径}
+	mux.HandleFunc("POST /api/upload/complete", func(w http.ResponseWriter, r *http.Request) {
+		if uploads == nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, "上传功能未启用")
+			return
+		}
+		var req uploadCompleteRequest
+		if err := httpx.ReadJSON(r, &req); err != nil {
+			httpx.WriteErr(w, http.StatusBadRequest, "请求体非法")
+			return
+		}
+		// 改道回收站的前置拦截：complete 可用 path 覆盖 init 值，
+		// 显式指向回收站（含根本身）一律 403，与 init 同一裁决；
+		// path 为空串时回退 meta.json 的 init 值（init 已拦过），由库级兜底再拦
+		if IsUnderTrash(req.Path) {
+			httpx.WriteErr(w, http.StatusForbidden, "禁止移入回收站")
+			return
+		}
+		finalRel, err := uploads.Complete(req.UploadID, req.Path, req.Filename)
+		if err != nil {
+			switch {
+			case errors.Is(err, ErrTrashPath):
+				// 库级兜底命中的回收站拦截，与前置拦截同一处置
+				httpx.WriteErr(w, http.StatusForbidden, "禁止移入回收站")
+			case errors.Is(err, errMissingChunk):
+				// 缺块 → 400，错误消息含缺失块号，原样透传供前端定位补传
+				httpx.WriteErr(w, http.StatusBadRequest, err.Error())
+			case errors.Is(err, ErrAlreadyExists):
+				// 目标已存在 → 409，分片保留，用户可改 filename/path 重发 complete
+				httpx.WriteErr(w, http.StatusConflict, "目标已存在")
+			case errors.Is(err, ErrInvalidPath):
+				// 覆盖后的 path 穿越或文件名非法
+				httpx.WriteErr(w, http.StatusBadRequest, "路径非法")
+			case errors.Is(err, fs.ErrNotExist):
+				httpx.WriteErr(w, http.StatusNotFound, "上传任务不存在")
+			default:
+				httpx.WriteErr(w, http.StatusInternalServerError, "合并分片失败")
+			}
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]string{"path": finalRel})
+	})
 
 	return mux
 }
