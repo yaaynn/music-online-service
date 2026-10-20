@@ -2,6 +2,8 @@ package media
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 
 	"music-online-service/internal/httpx"
 	"music-online-service/internal/pathsafe"
@@ -11,14 +13,15 @@ import (
 //   - GET /api/media/stream?path=R  流式播放 root 下的音频/视频文件，
 //     支持 Range 断点续传（实现在 stream.go）；路径穿越 → 400；
 //     文件不存在 → 404；目录 → 400
-//   - GET /api/media/cover?path=R   内嵌封面图（真身由任务 11 的标签解析实现），
-//     本任务先恒返回 404 {"error":"未找到封面"} 占位：前端在 hasCover=false 时
-//     不请求封面，占位不影响 API 契约
+//   - GET /api/media/cover?path=R   内嵌封面图（实现在 tags.go）：经 tagger 解析
+//     （含内存/磁盘两级缓存，封面文件随解析落盘到缓存目录），
+//     从缓存目录读 <sha256(abs)>.<ext> 返回；tagger 为 nil（未装配标签解析）或
+//     文件非音频/无封面 → 404
 //
 // 鉴权由装配方在 mux 外套 auth.RequireAuth（任务 12 统一组装），本包不做鉴权。
 // 注意：本包不可 import internal/files（files 的目录浏览引用本包类型，会成环），
 // 防穿越复用下沉后的唯一守门人 pathsafe.Resolve。
-func NewHandler(root string) http.Handler {
+func NewHandler(root string, tagger *CachedTagger) http.Handler {
 	mux := http.NewServeMux()
 
 	// GET /api/media/stream：按 query path 流式播放单个文件
@@ -38,9 +41,54 @@ func NewHandler(root string) http.Handler {
 		Stream(w, r, abs)
 	})
 
-	// GET /api/media/cover：内嵌封面图，任务 11 前恒 404 占位
+	// GET /api/media/cover：内嵌封面图，封面文件由 CachedTagger 解析时落盘到缓存目录
 	mux.HandleFunc("GET /api/media/cover", func(w http.ResponseWriter, r *http.Request) {
-		httpx.WriteErr(w, http.StatusNotFound, "未找到封面")
+		// 未装配标签解析器时维持任务 10 的 404 占位行为
+		if tagger == nil {
+			httpx.WriteErr(w, http.StatusNotFound, "未找到封面")
+			return
+		}
+
+		rel := r.URL.Query().Get("path")
+		abs, err := pathsafe.Resolve(root, rel)
+		if err != nil {
+			// 穿越路径/绝对路径属于客户端参数错误，与 stream 同口径
+			httpx.WriteErr(w, http.StatusBadRequest, "路径非法")
+			return
+		}
+
+		// 先 Lookup：命中缓存或触发解析（封面随之提取落盘），再据其裁决有无封面
+		info := tagger.Lookup(abs)
+		if info == nil || !info.HasCover {
+			httpx.WriteErr(w, http.StatusNotFound, "未找到封面")
+			return
+		}
+
+		// 从缓存目录定位封面文件；缓存声称有封面但文件缺失时同样 404
+		cover, ok := tagger.CoverPath(abs)
+		if !ok {
+			httpx.WriteErr(w, http.StatusNotFound, "未找到封面")
+			return
+		}
+
+		f, err := os.Open(cover)
+		if err != nil {
+			// 缓存文件在查询间隙被清理等罕见竞态，按无封面处理
+			httpx.WriteErr(w, http.StatusNotFound, "未找到封面")
+			return
+		}
+		defer f.Close()
+
+		fi, err := f.Stat()
+		if err != nil {
+			// 打开成功但取元数据失败（打开间隙被删等罕见竞态）按内部错误处理
+			httpx.WriteErr(w, http.StatusInternalServerError, "读取封面失败")
+			return
+		}
+
+		// 文件名自带扩展名 → ServeContent 按扩展名推断 Content-Type
+		// （.jpg→image/jpeg 等为标准库内建表）；修改时间供 If-Modified-Since 条件请求
+		http.ServeContent(w, r, filepath.Base(cover), fi.ModTime(), f)
 	})
 
 	return mux

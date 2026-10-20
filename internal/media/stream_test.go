@@ -30,7 +30,7 @@ func TestStreamFull(t *testing.T) {
 	root := t.TempDir()
 	mustWrite(t, root, "a.mp3", "ABCDEFGH")
 
-	h := NewHandler(root)
+	h := NewHandler(root, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/media/stream?path=a.mp3", nil)
 	rec := httptest.NewRecorder()
@@ -50,7 +50,7 @@ func TestStreamRange(t *testing.T) {
 	root := t.TempDir()
 	mustWrite(t, root, "a.mp3", "ABCDEFGH")
 
-	h := NewHandler(root)
+	h := NewHandler(root, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/media/stream?path=a.mp3", nil)
 	req.Header.Set("Range", "bytes=2-5")
@@ -75,7 +75,7 @@ func TestStreamOpenEnded(t *testing.T) {
 	root := t.TempDir()
 	mustWrite(t, root, "a.mp3", "ABCDEFGH")
 
-	h := NewHandler(root)
+	h := NewHandler(root, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/media/stream?path=a.mp3", nil)
 	req.Header.Set("Range", "bytes=6-")
@@ -96,7 +96,7 @@ func TestStreamRangeOutOfBounds(t *testing.T) {
 	root := t.TempDir()
 	mustWrite(t, root, "a.mp3", "ABCDEFGH")
 
-	h := NewHandler(root)
+	h := NewHandler(root, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/media/stream?path=a.mp3", nil)
 	req.Header.Set("Range", "bytes=100-")
@@ -114,7 +114,7 @@ func TestStreamEscape(t *testing.T) {
 	root := t.TempDir()
 	mustWrite(t, root, "hello.txt", "hello")
 
-	h := NewHandler(root)
+	h := NewHandler(root, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/media/stream?path=../x", nil)
 	rec := httptest.NewRecorder()
@@ -133,7 +133,7 @@ func TestStreamUnauthed(t *testing.T) {
 	mustWrite(t, root, "a.mp3", "ABCDEFGH")
 
 	// 与真实装配一致：整个 NewHandler 的 mux 外套 RequireAuth（任意测试密钥即可）
-	h := auth.RequireAuth("test-secret", NewHandler(root))
+	h := auth.RequireAuth("test-secret", NewHandler(root, nil))
 
 	req := httptest.NewRequest(http.MethodGet, "/api/media/stream?path=a.mp3", nil)
 	rec := httptest.NewRecorder()
