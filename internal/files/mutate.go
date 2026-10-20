@@ -72,6 +72,12 @@ func (m *Mutator) Rename(rel, newName string) (string, error) {
 		return "", fmt.Errorf("新名称 %q: %w", newName, ErrInvalidPath)
 	}
 
+	// 控制者裁决：回收站目录本身不可作为重命名对象——否则可把回收站整体
+	// 改名挪走，回收站隔离即告失守；包裹 ErrInvalidPath，handler 映射 400
+	if IsTrashRoot(rel) {
+		return "", fmt.Errorf("重命名源 %q: %w", rel, ErrInvalidPath)
+	}
+
 	abs, err := Resolve(m.root, rel)
 	if err != nil {
 		return "", fmt.Errorf("重命名 %q: %w（%v）", rel, ErrInvalidPath, err)
@@ -124,6 +130,13 @@ func (m *Mutator) Move(srcs []string, destDir string) []MoveResult {
 // 目标同名时经 nextFreePath 自动追加 " (n)" 后缀，绝不覆盖已有文件。
 // 供 Mutator.Move 与任务 7 的回收站移入复用。
 func (m *Mutator) moveOne(src, destDir string) (string, error) {
+	// 控制者裁决：回收站目录本身不可作为移动对象——src 经 Clean 后恰为 ".trash"
+	// 时拒绝（包裹 ErrInvalidPath，handler 映射 400），否则可把回收站整体挪走；
+	// ".trash/xxx" 的移动是恢复场景，不命中本判定，保持合法
+	if IsTrashRoot(src) {
+		return "", fmt.Errorf("源路径 %q: %w", src, ErrInvalidPath)
+	}
+
 	// 目标目录：先经守门人 Resolve 防穿越解析，再确认存在且确为目录
 	absDest, err := Resolve(m.root, destDir)
 	if err != nil {

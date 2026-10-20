@@ -72,3 +72,15 @@ func IsUnderTrash(rel string) bool {
 	// 保证 ".trashx" 这类仅前缀相似的名字不被误判
 	return len(cleaned) == n || cleaned[n] == '/'
 }
+
+// IsTrashRoot 判断相对路径 rel 经 Clean 后是否恰好是回收站目录【本身】
+// （大小写不敏感，".TRASH" 等写法同样命中）。
+// 与 IsUnderTrash 的区别：IsUnderTrash 对 ".trash/xxx" 子路径也返回 true，
+// 本函数只对回收站根自身返回 true——控制者裁决规定回收站根不可作为
+// Move/Rename/Trash 的操作对象（handler 映射 400），而 ".trash/xxx" 的
+// 移动（恢复场景）保持合法，两者必须区分开。
+func IsTrashRoot(rel string) bool {
+	// 先 Clean 消除 "."、".." 等成分（"a/../.trash" 即回收站根），
+	// 再与 ".trash" 做大小写不敏感比较，与 IsUnderTrash 的 fail-closed 语义一致
+	return strings.EqualFold(filepath.Clean(rel), TrashDirName)
+}
