@@ -55,9 +55,12 @@ func (m *Mutator) Mkdir(rel string) error {
 }
 
 // Rename 将 rel 重命名为 newName，返回新的相对路径（原父目录 + 新名）。
-// newName 必须是纯文件名：含路径分隔符（"/"、"\\"）即拒绝（重命名不允许跨目录移动），
+// newName 必须是纯文件名：含路径分隔符（"/"、"\\") 即拒绝（重命名不允许跨目录移动），
 // 清洗后为 ".."、"." 的目录引用名同样拒绝——均包裹 ErrInvalidPath，handler 映射 400。
 // 源不存在 → 包裹 fs.ErrNotExist，handler 映射 404。
+// 新名撞已有目标 → 包裹 ErrAlreadyExists，handler 映射 409（控制者裁决：重命名是
+// 显式命名行为，冲突必须明示；不走 os.Rename 的 POSIX 静默覆盖语义——静默覆盖
+// 等于系统提供真删除能力，违反设计反目标；与 move 的批量冲突后缀策略不同）。
 func (m *Mutator) Rename(rel, newName string) (string, error) {
 	// 分隔符检查必须先于 Base：一旦先取 Base，"sub/x.txt" 会被剥成 "x.txt" 而被放行
 	if strings.ContainsAny(newName, `/\`) {
@@ -79,6 +82,15 @@ func (m *Mutator) Rename(rel, newName string) (string, error) {
 	absNew, err := Resolve(m.root, newRel)
 	if err != nil {
 		return "", fmt.Errorf("重命名 %q → %q: %w（%v）", rel, newRel, ErrInvalidPath, err)
+	}
+	// 撞已有目标 → 显式冲突（409）：用 Lstat（不跟随符号链接）判定，不能用 os.Stat
+	// ——若落点是符号链接，Stat 会沿链接读到指向目标，目标缺失时误判"空闲"，
+	// 而 os.Rename 落位替换的是链接本身，占用判定必须与 rename 的实际语义一致。
+	if _, err := os.Lstat(absNew); err == nil {
+		return "", fmt.Errorf("重命名 %q → %q: %w", rel, newRel, ErrAlreadyExists)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		// 非"不存在"类错误（如权限问题）按存储错误包装返回，handler 映射 500
+		return "", fmt.Errorf("检查重命名目标 %q: %w", newRel, err)
 	}
 	if err := os.Rename(abs, absNew); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {

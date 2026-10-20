@@ -217,6 +217,42 @@ func TestMoveResultShape(t *testing.T) {
 	}
 }
 
+// TestRenameConflict 验证重命名撞已有目标的冲突行为（控制者裁决）：
+// 冲突必须显式报错（handler 映射 409"目标名称已存在"），绝不静默覆盖目标文件
+// ——静默覆盖等于系统提供真删除能力，违反设计反目标。
+func TestRenameConflict(t *testing.T) {
+	root := t.TempDir()
+	m := NewMutator(root)
+	mustWrite(t, root, "a.txt", "X")
+	mustWrite(t, root, "b.txt", "Y")
+
+	// Mutator 层：rename a.txt→b.txt 撞名 → error，且两边文件均原封不动
+	if _, err := m.Rename("a.txt", "b.txt"); err == nil {
+		t.Fatal("重命名撞已有目标应报错，不应静默覆盖")
+	}
+	data, err := os.ReadFile(filepath.Join(root, "b.txt"))
+	if err != nil || string(data) != "Y" {
+		t.Errorf("b.txt 不应被覆盖，内容应仍为 Y，实际: %q, %v", data, err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "a.txt")); err != nil {
+		t.Errorf("a.txt 应仍在原处: %v", err)
+	}
+
+	// Handler 层：同一冲突 → 409，错误消息与契约钉死
+	h := NewHandler(root, nilLookup, NewMutator(root))
+	rec := postJSON(h, "/api/files/rename", `{"path":"a.txt","newName":"b.txt"}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("rename 撞已有目标应返回 409，实际 %d，body: %s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("409 响应体应为 JSON 对象: %v\nbody: %s", err, rec.Body.String())
+	}
+	if resp["error"] != "目标名称已存在" {
+		t.Errorf("409 响应 error 应为 \"目标名称已存在\"，实际: %v", resp["error"])
+	}
+}
+
 // TestHandlerMutate 验证三个 POST 变更端点的端到端行为与 JSON 契约：
 // mkdir 200/409；rename 200（响应含新相对路径）/400；
 // move 200（逐条 MoveResult，字段名钉死）/400（穿越路径）。

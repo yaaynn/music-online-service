@@ -27,7 +27,7 @@ type (
 // NewHandler 创建文件路由处理器，注册（带 /api 前缀）：
 //   - GET  /api/files         目录浏览（不依赖 mutator，传 nil 也可用）
 //   - POST /api/files/mkdir   创建目录：200；已存在 409；路径非法 400
-//   - POST /api/files/rename  重命名：200 返回新相对路径；新名非法 400；源不存在 404
+//   - POST /api/files/rename  重命名：200 返回新相对路径；新名非法 400；源不存在 404；撞已有目标 409
 //   - POST /api/files/move    批量移动：200 返回逐条结果；destDir 命中回收站 403；路径穿越 400
 func NewHandler(root string, lookup TagLookup, mutator *Mutator) http.Handler {
 	mux := http.NewServeMux()
@@ -102,6 +102,9 @@ func NewHandler(root string, lookup TagLookup, mutator *Mutator) http.Handler {
 			case errors.Is(err, ErrInvalidPath):
 				// 路径穿越，或新名含分隔符/为 ".." 等目录引用名
 				httpx.WriteErr(w, http.StatusBadRequest, "路径非法")
+			case errors.Is(err, ErrAlreadyExists):
+				// 撞已有目标：显式冲突，不静默覆盖（控制者裁决）
+				httpx.WriteErr(w, http.StatusConflict, "目标名称已存在")
 			case errors.Is(err, fs.ErrNotExist):
 				httpx.WriteErr(w, http.StatusNotFound, "文件不存在")
 			default:
