@@ -1,0 +1,35 @@
+# systemd 服务单元示例：家庭云盘服务（music-server）
+#
+# 安装方法（服务器上执行）：
+#   sudo cp deploy/music.service.example /etc/systemd/system/music.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now music
+#
+# 查看日志：journalctl -u music -f
+
+[Unit]
+# 描述信息：systemctl status 中显示
+Description=家庭云盘服务 (music-server)
+# 在网络就绪后再启动（服务需绑定端口对外提供局域网访问）
+After=network.target
+
+[Service]
+# 运行身份：专用的低权限系统用户 music（创建方法见 README 部署章节）
+User=music
+Group=music
+# 工作目录：若 config.toml 中使用相对路径，均以该目录为基准解析
+WorkingDirectory=/opt/music-server
+# 启动命令：二进制放 /opt/music-server，配置文件放 /etc/music
+ExecStart=/opt/music-server/music-server -config /etc/music/config.toml
+# 无论正常退出还是崩溃都自动拉起，保证服务常驻
+Restart=always
+# 拉起前等待 3 秒，避免异常时高频重启
+RestartSec=3
+
+# 基础安全加固：禁止提权、使用独立 /tmp
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+# 多用户模式下自启动（服务器默认运行级别）
+WantedBy=multi-user.target
