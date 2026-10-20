@@ -1,0 +1,181 @@
+// 文件变更操作：创建目录、重命名、批量移动（含冲突自动后缀）。
+// 所有相对路径均先经 Resolve 防穿越解析，之后才触碰文件系统。
+
+package files
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// ErrAlreadyExists 表示目标路径已存在（创建/移动冲突），handler 据此映射 409。
+var ErrAlreadyExists = errors.New("目标已存在")
+
+// MoveResult 是批量移动中单个源路径的处置结果，JSON 字段名与 API 契约锁定：
+// 成功时 {"src","ok","finalPath"}，失败时 {"src","ok","error"}（omitempty 省略空字段）。
+type MoveResult struct {
+	Src       string `json:"src"`
+	Ok        bool   `json:"ok"`
+	FinalPath string `json:"finalPath,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+// Mutator 持有存储根目录，提供文件变更操作；自身无可变状态，可并发使用。
+type Mutator struct{ root string }
+
+// NewMutator 创建以 root 为存储根的变更器。root 可为相对路径，
+// 各方法内部会经 Resolve 统一转为根下绝对路径后再操作。
+func NewMutator(root string) *Mutator {
+	return &Mutator{root: root}
+}
+
+// Mkdir 在 rel 处创建目录（含多级父目录，语义同 os.MkdirAll）。
+//   - rel 非法（绝对路径/越出根目录）→ 包裹 ErrInvalidPath，handler 映射 400；
+//   - rel 已存在（无论目录还是文件）→ 包裹 ErrAlreadyExists，handler 映射 409。
+func (m *Mutator) Mkdir(rel string) error {
+	abs, err := Resolve(m.root, rel)
+	if err != nil {
+		return fmt.Errorf("创建目录 %q: %w（%v）", rel, ErrInvalidPath, err)
+	}
+	// 先查存在性：os.MkdirAll 对已存在目录会静默成功，无法区分冲突，
+	// 而接口契约要求"已存在"必须显式报错（handler 转 409）
+	if _, err := os.Lstat(abs); err == nil {
+		return fmt.Errorf("创建目录 %q: %w", rel, ErrAlreadyExists)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("检查目录 %q: %w", rel, err)
+	}
+	if err := os.MkdirAll(abs, 0o755); err != nil {
+		return fmt.Errorf("创建目录 %q: %w", rel, err)
+	}
+	return nil
+}
+
+// Rename 将 rel 重命名为 newName，返回新的相对路径（原父目录 + 新名）。
+// newName 必须是纯文件名：含路径分隔符（"/"、"\\"）即拒绝（重命名不允许跨目录移动），
+// 清洗后为 ".."、"." 的目录引用名同样拒绝——均包裹 ErrInvalidPath，handler 映射 400。
+// 源不存在 → 包裹 fs.ErrNotExist，handler 映射 404。
+func (m *Mutator) Rename(rel, newName string) (string, error) {
+	// 分隔符检查必须先于 Base：一旦先取 Base，"sub/x.txt" 会被剥成 "x.txt" 而被放行
+	if strings.ContainsAny(newName, `/\`) {
+		return "", fmt.Errorf("新名称 %q: %w", newName, ErrInvalidPath)
+	}
+	// 只取 Base 并拒绝目录引用名（"." 由 Base(空串) 产生，一并拒绝）
+	base := filepath.Base(newName)
+	if base == ".." || base == "." {
+		return "", fmt.Errorf("新名称 %q: %w", newName, ErrInvalidPath)
+	}
+
+	abs, err := Resolve(m.root, rel)
+	if err != nil {
+		return "", fmt.Errorf("重命名 %q: %w（%v）", rel, ErrInvalidPath, err)
+	}
+
+	// 新相对路径 = 原父目录 + 新名；再过一次 Resolve 兜底校验落点仍在根内
+	newRel := filepath.Join(filepath.Dir(filepath.Clean(rel)), base)
+	absNew, err := Resolve(m.root, newRel)
+	if err != nil {
+		return "", fmt.Errorf("重命名 %q → %q: %w（%v）", rel, newRel, ErrInvalidPath, err)
+	}
+	if err := os.Rename(abs, absNew); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", fmt.Errorf("重命名 %q: 源不存在", rel)
+		}
+		return "", fmt.Errorf("重命名 %q → %q: %w", rel, newName, err)
+	}
+	return newRel, nil
+}
+
+// Move 将 srcs 逐一移动到 destDir 目录下，返回与 srcs 等长的逐条结果：
+// 单项失败（如源不存在）不影响其他项，也不中断整批操作。
+// 注意：destDir 位于回收站的拦截由 handler 层负责（IsUnderTrash 前置 403），
+// 本方法不重复该检查；而 src 位于回收站内是合法的恢复场景，直接放行。
+func (m *Mutator) Move(srcs []string, destDir string) []MoveResult {
+	// 预分配并保证空入参也返回 []（JSON 数组）而非 null
+	results := make([]MoveResult, 0, len(srcs))
+	for _, src := range srcs {
+		finalRel, err := m.moveOne(src, destDir)
+		if err != nil {
+			// 失败项仅记录中文错误信息，继续处理后续项
+			results = append(results, MoveResult{Src: src, Ok: false, Error: err.Error()})
+			continue
+		}
+		results = append(results, MoveResult{Src: src, Ok: true, FinalPath: finalRel})
+	}
+	return results
+}
+
+// moveOne 移动单个 src 到 destDir 目录下，返回落位后的相对路径。
+// 目标同名时经 nextFreePath 自动追加 " (n)" 后缀，绝不覆盖已有文件。
+// 供 Mutator.Move 与任务 7 的回收站移入复用。
+func (m *Mutator) moveOne(src, destDir string) (string, error) {
+	// 目标目录：先经守门人 Resolve 防穿越解析，再确认存在且确为目录
+	absDest, err := Resolve(m.root, destDir)
+	if err != nil {
+		return "", fmt.Errorf("目标目录 %q: %w（%v）", destDir, ErrInvalidPath, err)
+	}
+	if info, err := os.Stat(absDest); err != nil {
+		return "", fmt.Errorf("目标目录 %q 不存在", destDir)
+	} else if !info.IsDir() {
+		return "", fmt.Errorf("目标 %q 不是目录", destDir)
+	}
+
+	// 源路径：同样经守门人 Resolve 防穿越解析
+	absSrc, err := Resolve(m.root, src)
+	if err != nil {
+		return "", fmt.Errorf("源路径 %q: %w（%v）", src, ErrInvalidPath, err)
+	}
+
+	// 落位名与源同名；已存在则由 nextFreePath 生成 "名 (n).扩展" 空闲路径，杜绝覆盖
+	target := nextFreePath(filepath.Join(absDest, filepath.Base(absSrc)))
+
+	if err := os.Rename(absSrc, target); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", fmt.Errorf("源 %q 不存在", src)
+		}
+		return "", fmt.Errorf("移动 %q 失败: %w", src, err)
+	}
+
+	// 反推落位路径相对根目录的形式，作为 FinalPath 返回
+	absRoot, err := filepath.Abs(m.root)
+	if err != nil {
+		return "", fmt.Errorf("解析根目录 %q: %w", m.root, err)
+	}
+	finalRel, err := filepath.Rel(absRoot, target)
+	if err != nil {
+		// Resolve 已保证 target 在根内，此处失败仅可能是极端环境问题
+		return "", fmt.Errorf("计算落位路径: %w", err)
+	}
+	return finalRel, nil
+}
+
+// nextFreePath 返回 target 的首个空闲路径：target 不存在时原样返回；
+// 已存在时按 "主名 (n).扩展"（n 从 1 起）递增探测，直到找到不存在的落点。
+// 用 Lstat（不跟随符号链接）判定占用：rename 落位时替换的是链接本身而非其指向目标，
+// 占用判定应与 rename 的实际语义一致。供 moveOne 与任务 7 的回收站移入复用。
+func nextFreePath(target string) string {
+	// 不存在即直接可用（含符号链接指向目标缺失等情况，rename 落点本身空闲）
+	if _, err := os.Lstat(target); err != nil {
+		return target
+	}
+	dir := filepath.Dir(target)
+	base := filepath.Base(target)
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	// 形如 ".mp3" 的纯扩展名文件（Ext 会把整个文件名当作扩展名）：
+	// 整体视作主名，避免生成 " (1).mp3" 这类空主名
+	if stem == "" {
+		stem, ext = base, ""
+	}
+	for n := 1; ; n++ {
+		cand := filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, n, ext))
+		// 任何 Lstat 错误都视为空闲（含极端权限问题）：错误留待 rename 兜底暴露，
+		// 避免在循环里因持续非 NotExist 错误而空转
+		if _, err := os.Lstat(cand); err != nil {
+			return cand
+		}
+	}
+}
