@@ -1,37 +1,125 @@
-// server 是家庭云盘服务的后端入口。
-// 初版仅提供 -adduser 子命令用于创建用户账号；
-// HTTP 服务的完整组装（路由、中间件等）在后续任务中完成。
+// server 是家庭云盘服务的后端入口：
+//   - -adduser <用户名>：交互式创建用户账号后退出；
+//   - 无子命令：加载配置并组装完整 HTTP 服务（认证、文件、上传、媒体、静态托管）。
 package main
 
 import (
 	"bytes"
 	"flag"
 	"fmt"
+	"mime"
+	"net/http"
 	"os"
+	"time"
 
 	"golang.org/x/term"
 
 	"music-online-service/internal/auth"
 	"music-online-service/internal/config"
+	"music-online-service/internal/files"
+	"music-online-service/internal/media"
+	"music-online-service/web"
 )
 
 func main() {
 	// -config 指定配置文件路径（默认 config.toml）；
-	// -adduser 指定要创建的用户名，非空时进入建号流程并退出。
+	// -adduser 指定要创建的用户名，非空时进入建号流程并退出
 	configPath := flag.String("config", "config.toml", "配置文件路径")
 	addUser := flag.String("adduser", "", "创建指定名称的用户后退出")
 	flag.Parse()
 
-	// 初版尚无服务逻辑：未指定 -adduser 时打印用法提示后退出
-	if *addUser == "" {
-		fmt.Fprintln(os.Stderr, "HTTP 服务尚未实现；创建用户请使用: server -adduser <用户名>")
-		os.Exit(2)
+	// 建号子命令：创建用户后即退出，不启动 HTTP 服务
+	if *addUser != "" {
+		if err := runAddUser(*configPath, *addUser); err != nil {
+			fmt.Fprintln(os.Stderr, "错误:", err)
+			os.Exit(1)
+		}
+		return
 	}
 
-	if err := runAddUser(*configPath, *addUser); err != nil {
+	// 默认分支：启动 HTTP 服务
+	if err := run(*configPath); err != nil {
 		fmt.Fprintln(os.Stderr, "错误:", err)
 		os.Exit(1)
 	}
+}
+
+// run 加载配置并组装全部路由后阻塞监听：
+//   - /api/auth/login 精确挂在根 mux（登录本身无需凭证）；
+//   - 其余全部 API（files/trash/upload/media/auth 的 logout/me）注册到子 mux，
+//     整体经 auth.RequireAuth 挂到根 mux 的 /api/ 前缀（Go 1.22 路由按特异性匹配，
+//     精确模式优先于前缀模式，login 不受 /api/ 鉴权拦截）；
+//   - 其余路径交给 web.Handler（embed 静态资源 + SPA fallback）。
+func run(configPath string) error {
+	// 配置加载：空 jwt_secret 会在此时读取或生成落盘
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return err
+	}
+
+	// 确保运行期目录存在：存储根、缓存根、数据库父目录
+	// （OpenStore 内部也会建库目录，此处显式保证三类目录齐备，属幂等操作）
+	if err := os.MkdirAll(cfg.StorageDir, 0o755); err != nil {
+		return fmt.Errorf("创建存储目录 %s: %w", cfg.StorageDir, err)
+	}
+	if err := os.MkdirAll(cfg.CacheDir, 0o755); err != nil {
+		return fmt.Errorf("创建缓存目录 %s: %w", cfg.CacheDir, err)
+	}
+
+	// 打开用户库（SQLite），进程退出前关闭
+	store, err := auth.OpenStore(cfg.DBPath)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	// 标签解析器：目录浏览（TagLookup）与封面接口共用同一缓存实例
+	tagger := media.NewCachedTagger(cfg.CacheDir)
+
+	// 各业务处理器：内部均按完整 /api 路径自行路由
+	authH := auth.NewHandler(store, cfg.JWTSecret, time.Duration(cfg.JWTTTLHours)*time.Hour)
+	filesH := files.NewHandler(
+		cfg.StorageDir,
+		tagger.Lookup, // CachedTagger.Lookup 恰好满足 files.TagLookup 签名
+		files.NewMutator(cfg.StorageDir),
+		files.NewUploadManager(cfg.StorageDir, cfg.CacheDir),
+	)
+	mediaH := media.NewHandler(cfg.StorageDir, tagger)
+
+	// 受保护 API 子路由：全部 /api/* 业务先在此按前缀分发到对应处理器
+	// （子 mux 收到的是完整原始路径，故模式与各处理器内部注册的路径一致）
+	apiMux := http.NewServeMux()
+	apiMux.Handle("/api/files", filesH)   // 目录浏览（精确路径）
+	apiMux.Handle("/api/files/", filesH)  // mkdir/rename/move/trash/download（子树）
+	apiMux.Handle("/api/trash", filesH)   // 回收站浏览
+	apiMux.Handle("/api/upload/", filesH) // 分片上传三端点（子树）
+	apiMux.Handle("/api/media/", mediaH)  // 流式播放与封面（子树）
+	apiMux.Handle("POST /api/auth/logout", authH)
+	apiMux.Handle("GET /api/auth/me", authH)
+
+	// 根路由：/api/ 前缀统一套鉴权中间件（Bearer 头或 Cookie 任一通过即可）
+	mux := http.NewServeMux()
+	mux.Handle("/api/", auth.RequireAuth(cfg.JWTSecret, apiMux))
+	// 登录精确注册在根 mux：无需凭证即可访问（特异性高于 /api/ 前缀模式）
+	mux.Handle("POST /api/auth/login", authH)
+	// 其余路径交给静态资源服务（embed 前端 + SPA 回退）
+	mux.Handle("/", web.Handler())
+
+	// 注册标准库未内建的音频扩展名：流式响应经 http.ServeContent
+	// 按 mime.TypeByExtension 推断 Content-Type 时依赖此表
+	if err := mime.AddExtensionType(".flac", "audio/flac"); err != nil {
+		return fmt.Errorf("注册 flac MIME 类型: %w", err)
+	}
+	if err := mime.AddExtensionType(".m4a", "audio/mp4"); err != nil {
+		return fmt.Errorf("注册 m4a MIME 类型: %w", err)
+	}
+	if err := mime.AddExtensionType(".ogg", "audio/ogg"); err != nil {
+		return fmt.Errorf("注册 ogg MIME 类型: %w", err)
+	}
+
+	// 阻塞监听；进程被信号终止时由运行时直接回收，defer 的 store.Close 兜底执行
+	fmt.Printf("服务已启动，监听 %s\n", cfg.Listen)
+	return http.ListenAndServe(cfg.Listen, mux)
 }
 
 // runAddUser 加载配置取得数据库路径，交互式读取两遍口令并创建用户。
@@ -56,7 +144,7 @@ func runAddUser(configPath, username string) error {
 	}
 	second, err := readPassword("再次输入密码: ")
 	if err != nil {
-		return fmt.Errorf("读取密码: %w", err)
+		return fmt.Errorf("再次读取密码: %w", err)
 	}
 
 	// 空口令一律拒绝，避免创建无人能感知的无保护账号
