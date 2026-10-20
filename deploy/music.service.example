@@ -1,7 +1,7 @@
 # systemd 服务单元示例：家庭云盘服务（music-server）
 #
-# 安装方法（服务器上执行）：
-#   sudo cp deploy/music.service.example /etc/systemd/system/music.service
+# 安装方法（服务器上执行；样例文件先按 README 第 1 步 scp 到家目录）：
+#   sudo cp ~/music.service.example /etc/systemd/system/music.service
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable --now music
 #

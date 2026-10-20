@@ -23,9 +23,16 @@ go run ./cmd/server -adduser alice
 make build-linux   # 产物：bin/music-server-linux-amd64（静态编译，目标机零依赖）
 ```
 
-服务器上按以下步骤部署：
+以下第 1 步在本机执行，其余步骤均在服务器上执行：
 
-**1. 创建系统用户与目录**
+**1. 上传编译产物到服务器**（本机执行，在仓库根目录）
+
+```bash
+# 把二进制、配置样例与 systemd 单元样例一起传到服务器家目录
+scp bin/music-server-linux-amd64 config.example.toml deploy/music.service.example user@服务器IP:~/
+```
+
+**2. 创建系统用户与目录**
 
 ```bash
 # 创建无法登录的专用低权限用户 music
@@ -35,12 +42,13 @@ sudo mkdir -p /opt/music-server /etc/music
 sudo chown -R music:music /opt/music-server
 ```
 
-**2. 放置二进制与 config.toml**
+**3. 放置二进制与 config.toml**
 
 ```bash
-# 上传二进制并加执行权限
-sudo install -m 755 bin/music-server-linux-amd64 /opt/music-server/music-server
-# 上传配置：复制 config.example.toml 为 /etc/music/config.toml 后按需修改
+# 安装二进制并加执行权限（第 1 步已传到家目录）
+sudo install -m 755 ~/music-server-linux-amd64 /opt/music-server/music-server
+# 复制配置样例为 /etc/music/config.toml 后按需修改
+sudo cp ~/config.example.toml /etc/music/config.toml
 sudo nano /etc/music/config.toml
 ```
 
@@ -59,21 +67,25 @@ db_path = "/opt/music-server/data/users.db"     # 用户库与 jwt_secret 所在
 sudo -u music /opt/music-server/music-server -config /etc/music/config.toml -adduser alice
 ```
 
-**3. rsync 存量文件进存储目录**
+**4. rsync 存量文件进存储目录**
 
 ```bash
 # 在任一有旧文件的机器上执行，把存量音乐/文件迁入存储目录（40G 级别可断点续传）
 rsync -av --progress /path/to/旧文件目录/ user@服务器IP:/opt/music-server/storage/
+# rsync 以普通用户执行时，迁入内容的属主是执行者而非 music，
+# 必须回改属主，否则服务无法写入（重命名/移动/回收站/上传都会 permission denied）
+sudo chown -R music:music /opt/music-server/storage
 ```
 
-**4. systemd 启用**
+**5. systemd 启用**
 
 ```bash
-sudo cp deploy/music.service.example /etc/systemd/system/music.service
+# 单元样例第 1 步已传到家目录
+sudo cp ~/music.service.example /etc/systemd/system/music.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now music   # 开机自启并立即拉起，崩溃自动重启
 ```
 
-**5. 局域网访问验证**
+**6. 局域网访问验证**
 
-浏览器打开 `http://<服务器IP>:8080`，用步骤 2 创建的用户登录，确认能浏览、播放、上传即部署成功。
+浏览器打开 `http://<服务器IP>:8080`，用步骤 3 创建的用户登录，确认能浏览、播放、上传即部署成功。
