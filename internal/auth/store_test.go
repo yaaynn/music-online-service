@@ -47,7 +47,7 @@ func TestAddAndVerify(t *testing.T) {
 
 // TestAuthenticate 验证登录路径的 Authenticate 语义：
 // 正确口令返回 nil；口令错误与用户不存在均返回同一哨兵错误 ErrInvalidCredentials
-//（两者不可区分原因），且错误非 nil 满足"任何失败都返回错误"的契约。
+// （两者不可区分原因），且错误非 nil 满足"任何失败都返回错误"的契约。
 func TestAuthenticate(t *testing.T) {
 	s := openTestStore(t)
 
