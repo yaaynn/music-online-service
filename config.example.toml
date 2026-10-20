@@ -1,0 +1,20 @@
+# 家庭云盘服务 - 配置示例
+# 使用方法：复制本文件为 config.toml，按需修改。
+
+# HTTP 服务监听地址
+listen = ":8080"
+
+# 文件存储目录
+storage_dir = "./storage"
+
+# 缓存目录
+cache_dir = "./cache"
+
+# SQLite 数据库文件路径
+db_path = "./data/users.db"
+
+# JWT 有效期（小时）
+jwt_ttl_hours = 168
+
+# JWT 签名密钥（留空则首次启动自动生成，密钥会写入数据库同目录下的 jwt_secret 文件）
+jwt_secret = ""
