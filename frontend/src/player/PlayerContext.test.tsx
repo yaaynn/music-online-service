@@ -7,6 +7,7 @@ import { downloadUrl } from '../api/files'
 import type { MediaInfo } from '../api/files'
 import { streamUrl } from '../api/media'
 import { PlayerProvider, usePlayer } from './PlayerContext'
+import { PlayerBar } from './PlayerBar'
 import type { Track } from './PlayerContext'
 
 // 构造标签信息（专辑/封面缺省为零值）
@@ -19,8 +20,9 @@ const trackA: Track = { path: 'a.mp3', name: 'a.mp3', media: mediaOf('标题A', 
 const trackB: Track = { path: 'b.mp3', name: 'b.mp3', media: mediaOf('标题B', '歌手B') }
 
 // 渲染 PlayerProvider + 探针：探针在每次渲染时把最新上下文值写入 latest，
-// 测试经返回对象的 player getter 读取（注意：不可解构，否则 getter 只求值一次、读到旧闭包）
-function renderPlayer(): { player: ReturnType<typeof usePlayer> } {
+// 测试经返回对象的 player getter 读取（注意：不可解构，否则 getter 只求值一次、读到旧闭包）；
+// withBar 为 true 时额外挂载底部播放条，便于断播控按钮的无障碍文案
+function renderPlayer(withBar = false): { player: ReturnType<typeof usePlayer> } {
   let latest: ReturnType<typeof usePlayer> | null = null
   function Probe() {
     const player = usePlayer()
@@ -30,6 +32,7 @@ function renderPlayer(): { player: ReturnType<typeof usePlayer> } {
   render(
     <PlayerProvider>
       <Probe />
+      {withBar && <PlayerBar />}
     </PlayerProvider>,
   )
   return { get player() { return latest! } }
@@ -65,6 +68,27 @@ describe('播放器上下文', () => {
     act(() => { rp.player.next() })
     expect(rp.player.current).toBe(trackB)
     expect(rp.player.playing).toBe(false)
+  })
+
+  it('TestNextOrderedTailPausesAudio', () => {
+    const rp = renderPlayer(true)
+    act(() => { rp.player.play([trackA, trackB], 0) })
+    const audio = document.querySelector('audio')!
+    // 用实例级桩模拟真实播放状态（setup 中的原型桩不会维护 paused）：
+    // play 置为播放中，pause 置为已暂停
+    let paused = false
+    Object.defineProperty(audio, 'paused', { configurable: true, get: () => paused })
+    audio.play = () => { paused = false; return Promise.resolve() }
+    audio.pause = () => { paused = true }
+    // 播放中：底栏按钮文案为"暂停"
+    expect(screen.getByRole('button', { name: '暂停' })).toBeInTheDocument()
+    // 前进到队尾后再次 next：顺序模式就地停止
+    act(() => { rp.player.next() })
+    act(() => { rp.player.next() })
+    // 音频元素必须真正暂停，而不只是 UI 状态复位
+    expect(document.querySelector('audio')!.paused).toBe(true)
+    // 底栏按钮文案回到"播放"
+    expect(screen.getByRole('button', { name: '播放' })).toBeInTheDocument()
   })
 
   it('TestNextLoop', () => {

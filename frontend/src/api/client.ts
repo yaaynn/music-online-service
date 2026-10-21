@@ -82,3 +82,20 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
 
   return res.json() as Promise<T>
 }
+
+// 主动校验会话是否仍然有效：用于下载（<a href>）与媒体流（<audio src>）这类
+// 不经过 api() 的入口——它们拿不到 401 响应，只能先经 me() 触发统一的 401 广播。
+// 任何失败（含断网）都静默吞掉，避免影响下载/播放主流程
+export async function ensureAuthorized(): Promise<void> {
+  try {
+    await api<{ username: string }>('/api/auth/me')
+  } catch {
+    // 401 已由 api() 广播 UNAUTHORIZED_EVENT；网络异常无需打扰调用方
+  }
+}
+
+// 把异常转换为可直接展示的中文文案：ApiError 保留后端消息，
+// 其余异常（如断网的 TypeError('Failed to fetch')）一律归一为统一中文提示
+export function errorMessage(e: unknown): string {
+  return e instanceof ApiError ? e.message : '网络异常，请稍后重试'
+}

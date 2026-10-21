@@ -5,6 +5,7 @@ import type { ReactNode } from 'react'
 import type { MediaInfo } from '../api/files'
 import { downloadUrl } from '../api/files'
 import { streamUrl } from '../api/media'
+import { ensureAuthorized } from '../api/client'
 
 // 播放队列中的单曲：path 用于拼流/封面/下载地址，name 兜底展示，media 为后端解析的标签
 export interface Track {
@@ -99,9 +100,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     } else if (index < queue.length - 1) {
       startAt(queue, index + 1)
     } else {
+      // 顺序模式队尾：就地停止。除 UI 状态外必须真正暂停 <audio>，
+      // 否则媒体继续出声而底栏已显示"播放"（audioEl 可能尚未挂载，需判空）
+      audioEl?.pause()
       setPlaying(false)
     }
-  }, [queue, index, mode, startAt])
+  }, [queue, index, mode, startAt, audioEl])
 
   // 上一曲：与 next 对称；顺序模式队首不再后退
   const prev = useCallback(() => {
@@ -142,6 +146,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     }
     const handleEnded = () => { next() }
     const handleError = () => {
+      // 先校验会话：媒体流 401 也会触发 error，若会话失效应走全局登录重定向，
+      // 而不是误报"该格式无法在线播放"（ensureAuthorized 静默处理失败）
+      void ensureAuthorized()
       if (current !== null) setPlayError(current)
       // 播放失败后音频已经停止：同步复位播放态，避免底栏仍显示"暂停"可续播的假象
       setPlaying(false)

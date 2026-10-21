@@ -1,6 +1,6 @@
-// 上传按钮测试：目标已存在（409）时的改名重试流程（冲突对话框 + 仅重发 complete），
-// 以及条目列表下载链接的地址契约（钉住断言）
-import { describe, expect, it } from 'vitest'
+// 上传按钮测试：目标已存在（409）时的改名重试流程（冲突对话框 + 仅重发 complete）、
+// 空名/连续冲突/重试失败继续队列与汇总，以及条目列表下载链接的地址与 401 兜底契约
+import { describe, expect, it, vi } from 'vitest'
 import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
@@ -8,6 +8,7 @@ import { UploadButton } from './UploadButton'
 import { EntryList } from '../files/EntryList'
 import { downloadUrl } from '../api/files'
 import type { Entry } from '../api/files'
+import { UNAUTHORIZED_EVENT } from '../api/client'
 import { renderWithProviders } from '../test/helpers'
 import { server } from '../test/msw-handlers'
 
@@ -50,9 +51,10 @@ describe('上传按钮', () => {
     await user.upload(input, new File([new Uint8Array(10)], 'x.bin'))
     // 409 → 冲突对话框出现，且显示后端返回的原因文案
     expect(await screen.findByText('目标文件已存在')).toBeInTheDocument()
+    // 新文件名输入初始为空（防止不改名直接覆盖、必然再次 409）
+    expect(screen.getByLabelText('新文件名')).toHaveValue('')
     // 输入新文件名并点"覆盖"
     const nameInput = screen.getByLabelText('新文件名')
-    await user.clear(nameInput)
     await user.type(nameInput, 'x (1).bin')
     await user.click(screen.getByRole('button', { name: '覆盖' }))
     // 第二次 complete 已发出（仅重发 complete：init 1 次、chunk 1 次不变）
@@ -64,6 +66,152 @@ describe('上传按钮', () => {
     expect(completes[1]).toEqual({ uploadId: 'test-upload-id', path: 'a', filename: 'x (1).bin' })
     // 全部处理完后回调 onUploaded（父组件刷新列表）
     await waitFor(() => expect(uploaded).toBe(true))
+  })
+
+  it('TestConflictEmptyNameRejected', async () => {
+    // complete 始终返回 409：用于验证空名提交会被就地拦截（不重发 complete、不关闭对话框）
+    let completes = 0
+    server.use(
+      http.post('*/api/upload/init', () => HttpResponse.json({ uploadId: 'u1' })),
+      http.post('*/api/upload/chunk', () => HttpResponse.json({})),
+      http.post('*/api/upload/complete', () => {
+        completes += 1
+        return HttpResponse.json({ error: '目标文件已存在' }, { status: 409 })
+      }),
+    )
+    renderWithProviders(
+      <UploadButton currentPath="a" onUploaded={() => {}} />,
+      { user: 'alice' },
+    )
+    const user = userEvent.setup()
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    await user.upload(input, new File([new Uint8Array(10)], 'x.bin'))
+    await screen.findByText('目标文件已存在')
+    // 不输入新文件名直接点"覆盖"：就地显示校验提示，对话框保持打开
+    await user.click(screen.getByRole('button', { name: '覆盖' }))
+    expect(await screen.findByText('请输入新文件名')).toBeInTheDocument()
+    expect(screen.getByLabelText('新文件名')).toBeInTheDocument()
+    // 未重发 complete
+    expect(completes).toBe(1)
+  })
+
+  it('TestConflictRetryAgainConflicts', async () => {
+    // 首次 409 → 改名后仍 409 → 再次弹框（带新的后端原因）→ 再次改名成功
+    const completes: unknown[] = []
+    server.use(
+      http.post('*/api/upload/init', () => HttpResponse.json({ uploadId: 'u1' })),
+      http.post('*/api/upload/chunk', () => HttpResponse.json({})),
+      http.post('*/api/upload/complete', async ({ request }) => {
+        completes.push(await request.json())
+        if (completes.length === 1) {
+          return HttpResponse.json({ error: '目标文件已存在' }, { status: 409 })
+        }
+        if (completes.length === 2) {
+          return HttpResponse.json({ error: '新文件名也已存在' }, { status: 409 })
+        }
+        return HttpResponse.json({ path: 'a/x (2).bin' })
+      }),
+    )
+    renderWithProviders(
+      <UploadButton currentPath="a" onUploaded={() => {}} />,
+      { user: 'alice' },
+    )
+    const user = userEvent.setup()
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    await user.upload(input, new File([new Uint8Array(10)], 'x.bin'))
+    await screen.findByText('目标文件已存在')
+    await user.type(screen.getByLabelText('新文件名'), 'x (1).bin')
+    await user.click(screen.getByRole('button', { name: '覆盖' }))
+    // 第二次 complete 仍冲突：冲突框重新弹出并显示新的后端原因
+    expect(await screen.findByText('新文件名也已存在')).toBeInTheDocument()
+    await user.type(screen.getByLabelText('新文件名'), 'x (2).bin')
+    await user.click(screen.getByRole('button', { name: '覆盖' }))
+    await waitFor(() => expect(completes).toHaveLength(3))
+    expect(completes[1]).toEqual({ uploadId: 'u1', path: 'a', filename: 'x (1).bin' })
+    expect(completes[2]).toEqual({ uploadId: 'u1', path: 'a', filename: 'x (2).bin' })
+  })
+
+  it('TestRetryFailureContinuesWithSummary', async () => {
+    // f1 改名重试落位失败（500）后不得中止队列：f2 继续上传，结束后给出失败汇总
+    const inits: string[] = []
+    const completes: string[] = []
+    server.use(
+      http.post('*/api/upload/init', async ({ request }) => {
+        const body = await request.json() as { filename: string }
+        inits.push(body.filename)
+        return HttpResponse.json({ uploadId: `u-${body.filename}` })
+      }),
+      http.post('*/api/upload/chunk', () => HttpResponse.json({})),
+      http.post('*/api/upload/complete', async ({ request }) => {
+        const body = await request.json() as { filename: string }
+        completes.push(body.filename)
+        if (body.filename === 'f1.bin') {
+          return HttpResponse.json({ error: '目标文件已存在' }, { status: 409 })
+        }
+        if (body.filename === 'f1-renamed.bin') {
+          return HttpResponse.json({ error: '落位失败' }, { status: 500 })
+        }
+        return HttpResponse.json({ path: `a/${body.filename}` })
+      }),
+    )
+    renderWithProviders(
+      <UploadButton currentPath="a" onUploaded={() => {}} />,
+      { user: 'alice' },
+    )
+    const user = userEvent.setup()
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    await user.upload(input, [
+      new File([new Uint8Array(10)], 'f1.bin'),
+      new File([new Uint8Array(10)], 'f2.bin'),
+    ])
+    await screen.findByText('目标文件已存在')
+    await user.type(screen.getByLabelText('新文件名'), 'f1-renamed.bin')
+    await user.click(screen.getByRole('button', { name: '覆盖' }))
+    // 重试失败后继续处理下一个文件
+    await waitFor(() => expect(completes).toEqual(['f1.bin', 'f1-renamed.bin', 'f2.bin']))
+    expect(inits).toEqual(['f1.bin', 'f2.bin'])
+    // 全部处理结束后显示失败汇总
+    expect(await screen.findByText('1 个文件上传失败：f1.bin')).toBeInTheDocument()
+  })
+
+  it('TestDownloadUnauthorizedNoNavigation', async () => {
+    // 会话失效：点击下载先经 ensureAuthorized 的 me 请求，401 广播后不得发起下载导航
+    renderWithProviders(
+      <EntryList entries={[fileEntry('x.bin')]} currentPath="a" onPlay={() => {}} />,
+      { user: 'alice' },
+    )
+    // 收集点击后新增的 me 请求次数：确保点击确实触发了会话校验
+    let meCalls = 0
+    server.use(
+      http.get('*/api/auth/me', () => {
+        meCalls += 1
+        return HttpResponse.json({ error: '未登录' }, { status: 401 })
+      }),
+    )
+    const unauthorized = vi.fn()
+    window.addEventListener(UNAUTHORIZED_EVENT, unauthorized)
+    // 用全局 location 桩记录（并阻止）下载导航：
+    // href 需提供合法的基准地址，否则 MSW 解析相对请求 URL 会抛 Invalid URL
+    let navigatedTo = ''
+    const fakeLocation = {
+      pathname: '/files',
+      get href() { return navigatedTo === '' ? 'http://localhost/files' : navigatedTo },
+      set href(value: string) { navigatedTo = value },
+    }
+    vi.stubGlobal('location', fakeLocation)
+    try {
+      const callsBefore = meCalls
+      const user = userEvent.setup()
+      await user.click(screen.getByRole('link', { name: '下载' }))
+      // 点击确实触发了会话校验，且 401 广播已发出
+      await waitFor(() => expect(meCalls).toBeGreaterThan(callsBefore))
+      await waitFor(() => expect(unauthorized).toHaveBeenCalled())
+      // 未发生下载导航
+      expect(navigatedTo).toBe('')
+    } finally {
+      window.removeEventListener(UNAUTHORIZED_EVENT, unauthorized)
+      vi.unstubAllGlobals()
+    }
   })
 
   it('TestDownloadLink', () => {

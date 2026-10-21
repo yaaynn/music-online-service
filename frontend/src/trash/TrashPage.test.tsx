@@ -1,6 +1,6 @@
 // 回收站页测试：列表渲染（条目/恢复按钮/顶部固定提示）、恢复请求契约（根级与嵌套的
 // move body）、恢复失败时展示后端中文错误、空站提示
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Route, Routes } from 'react-router-dom'
@@ -112,5 +112,18 @@ describe('回收站页', () => {
     // 默认 handler 即返回 []：页面应显示"回收站是空的"
     renderTrashPage('/trash')
     expect(await screen.findByText('回收站是空的')).toBeInTheDocument()
+  })
+
+  it('TestNetworkErrorShowsChinese', async () => {
+    // 断网时 fetch 直接抛 TypeError('Failed to fetch')：页面必须显示统一中文提示
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new TypeError('Failed to fetch'))
+    try {
+      renderTrashPage('/trash')
+      expect(await screen.findByText('网络异常，请稍后重试')).toBeInTheDocument()
+      expect(screen.queryByText('Failed to fetch')).not.toBeInTheDocument()
+    } finally {
+      fetchSpy.mockRestore()
+    }
   })
 })

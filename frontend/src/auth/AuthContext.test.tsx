@@ -1,13 +1,16 @@
-// AuthContext 行为测试：启动会话恢复、未登录兜底、登出清理
+// AuthContext 行为测试：启动会话恢复、未登录兜底、登出清理、启动 me() 迟到 401 的竞态
 import { describe, expect, it } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useAuth } from './AuthContext'
+import { MemoryRouter } from 'react-router-dom'
+import { http, HttpResponse } from 'msw'
+import { AuthProvider, useAuth } from './AuthContext'
 import { renderWithProviders } from '../test/helpers'
+import { server } from '../test/msw-handlers'
 
-// 测试探针：把 useAuth 的登录态渲染出来，并提供触发登出的按钮
+// 测试探针：把 useAuth 的登录态渲染出来，并提供触发登录/登出的按钮
 function AuthProbe() {
-  const { user, loading, logout } = useAuth()
+  const { user, loading, login, logout } = useAuth()
   return (
     <div>
       {/* 加载态与用户名分别渲染，便于断言；未登录渲染为 'null' */}
@@ -16,7 +19,10 @@ function AuthProbe() {
       ) : (
         <p data-testid="auth-state">{user ?? 'null'}</p>
       )}
+      {/* 单独暴露用户名：加载中也能观察登录动作是否已写入用户 */}
+      <p data-testid="auth-user">{user ?? 'null'}</p>
       <button type="button" onClick={() => { void logout() }}>触发登出</button>
+      <button type="button" onClick={() => { void login('alice', 'pw') }}>触发登录</button>
     </div>
   )
 }
@@ -48,6 +54,38 @@ describe('AuthContext', () => {
     await user.click(screen.getByRole('button', { name: '触发登出' }))
     await waitFor(() => {
       expect(screen.getByTestId('auth-state')).toHaveTextContent('null')
+    })
+  })
+
+  it('TestLateMeDoesNotClearFreshLogin', async () => {
+    // 启动 me() 挂起：先返回一个受控 Promise，测试稍后自行放行 401
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    server.use(
+      http.get('*/api/auth/me', async () => {
+        await gate
+        return HttpResponse.json({ error: '未登录' }, { status: 401 })
+      }),
+    )
+    // 本用例需在渲染前安装挂起 handler：直接手搭 MemoryRouter + AuthProvider，
+    // 避开 renderWithProviders 追加的 me 200 handler 覆盖
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <AuthProbe />
+        </AuthProvider>
+      </MemoryRouter>,
+    )
+    const user = userEvent.setup()
+    // me() 挂起期间完成登录：登录态写入 alice（此时 loading 仍为 true）
+    await user.click(screen.getByRole('button', { name: '触发登录' }))
+    await waitFor(() => {
+      expect(screen.getByTestId('auth-user')).toHaveTextContent('alice')
+    })
+    // 放行启动 me() 的迟到 401：必须忽略该旧请求，不得清除刚登录的会话
+    release()
+    await waitFor(() => {
+      expect(screen.getByTestId('auth-state')).toHaveTextContent('alice')
     })
   })
 })

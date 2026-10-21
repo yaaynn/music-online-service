@@ -3,7 +3,7 @@
 // 确认后凭后端保留的分片仅重发 complete（改名重试）；全部处理完后回调 onUploaded
 // 由父组件刷新列表
 import { useRef, useState } from 'react'
-import { ApiError } from '../api/client'
+import { ApiError, errorMessage } from '../api/client'
 import { completeUpload, uploadFile } from '../api/upload'
 import type { UploadSession } from '../api/upload'
 import { UploadSessionError } from '../api/upload'
@@ -40,8 +40,9 @@ export function UploadButton({ currentPath, onUploaded }: {
     decider.current = null
   }
 
-  // 上传单个文件；返回是否继续处理后续文件（false 表示用户取消、中止队列）
-  const uploadOne = async (file: File): Promise<boolean> => {
+  // 上传单个文件；返回是否继续处理后续文件（false 表示用户取消、中止队列）；
+  // failures 收集本批失败文件名，供全部处理结束后统一汇总
+  const uploadOne = async (file: File, failures: string[]): Promise<boolean> => {
     setProgress({ name: file.name, percent: 0 })
     try {
       await uploadFile(currentPath, file, (sent, total) => {
@@ -53,24 +54,35 @@ export function UploadButton({ currentPath, onUploaded }: {
       })
       return true
     } catch (e) {
-      // 409 目标已存在：弹出冲突对话框等待用户选择（后端原因原样展示）
-      if (e instanceof UploadSessionError && e.status === 409) {
-        const choice = await askConflict(e.session, e.message)
-        if (choice === 'cancel') return false // 取消：中止剩余队列
-        if (choice === 'skip') return true    // 跳过：放弃该文件，继续队列
-        // 覆盖（改名重试）：分片已保留，仅重发 complete
-        try {
-          await completeUpload(e.session, choice)
-        } catch (retryErr) {
-          // 改名重试仍失败（如新名也冲突）：就地显示原因并中止队列
-          setError(retryErr instanceof Error ? retryErr.message : '上传失败')
-          return false
-        }
+      // 非冲突失败（网络/后端错误）：记入失败列表并继续后续文件，不中止整批
+      if (!(e instanceof UploadSessionError)) {
+        setError(errorMessage(e))
+        failures.push(file.name)
         return true
       }
-      // 其他失败：就地显示后端中文消息，继续处理下一个文件
-      setError(e instanceof ApiError || e instanceof Error ? e.message : '上传失败')
-      return true
+      // 409 目标已存在：凭后端保留的分片仅重发 complete 实现改名重试。
+      // 只要 complete 仍返回 409（如新名也被占用），就再次弹出冲突框并带上新的后端原因
+      const session = e.session
+      let reason = e.message
+      while (true) {
+        const choice = await askConflict(session, reason)
+        if (choice === 'cancel') return false // 取消：中止剩余队列
+        if (choice === 'skip') return true    // 跳过：放弃该文件，继续队列
+        try {
+          await completeUpload(session, choice)
+          return true
+        } catch (retryErr) {
+          // 改名后仍冲突：更新原因并重新弹框，等待用户再次输入
+          if (retryErr instanceof ApiError && retryErr.status === 409) {
+            reason = retryErr.message
+            continue
+          }
+          // 其他重试失败：记录该文件失败并继续后续文件（不再静默丢弃剩余队列）
+          setError(errorMessage(retryErr))
+          failures.push(file.name)
+          return true
+        }
+      }
     }
   }
 
@@ -78,12 +90,18 @@ export function UploadButton({ currentPath, onUploaded }: {
   const handleFiles = async (files: FileList) => {
     setBusy(true)
     setError('')
+    // 本批失败文件名：结束后给出汇总提示
+    const failures: string[] = []
     for (const file of Array.from(files)) {
-      const keep = await uploadOne(file)
+      const keep = await uploadOne(file, failures)
       if (!keep) break
     }
     setBusy(false)
     setProgress(null)
+    // 有失败文件时显示汇总（如"2 个文件上传失败：a.txt、b.txt"）
+    if (failures.length > 0) {
+      setError(`${failures.length} 个文件上传失败：${failures.join('、')}`)
+    }
     onUploaded()
   }
 

@@ -1,7 +1,7 @@
 // api() 请求客户端行为测试：错误体解析、Bearer 认证头、401 事件广播
 import { describe, expect, it, vi } from 'vitest'
 import { http, HttpResponse } from 'msw'
-import { api, ApiError, getToken, setToken, UNAUTHORIZED_EVENT } from './client'
+import { api, ApiError, ensureAuthorized, errorMessage, getToken, setToken, UNAUTHORIZED_EVENT } from './client'
 import { server } from '../test/msw-handlers'
 
 describe('api() 请求客户端', () => {
@@ -56,5 +56,42 @@ describe('api() 请求客户端', () => {
     } finally {
       window.removeEventListener(UNAUTHORIZED_EVENT, listener)
     }
+  })
+})
+
+// 会话兜底（下载/媒体流等不经过 api() 的入口）与错误文案归一化
+describe('ensureAuthorized() 与 errorMessage()', () => {
+  it('TestEnsureAuthorizedBroadcasts401', async () => {
+    // me 返回 401：ensureAuthorized 不向调用方抛错，但 401 广播必须照常触发
+    server.use(
+      http.get('*/api/auth/me', () =>
+        HttpResponse.json({ error: '未登录' }, { status: 401 })),
+    )
+    const listener = vi.fn()
+    window.addEventListener(UNAUTHORIZED_EVENT, listener)
+    try {
+      await expect(ensureAuthorized()).resolves.toBeUndefined()
+      expect(listener).toHaveBeenCalledTimes(1)
+    } finally {
+      window.removeEventListener(UNAUTHORIZED_EVENT, listener)
+    }
+  })
+
+  it('TestEnsureAuthorizedSwallowsNetworkError', async () => {
+    // 断网：fetch 直接拒绝，ensureAuthorized 必须静默吞掉，不影响下载/播放主流程
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new TypeError('Failed to fetch'))
+    try {
+      await expect(ensureAuthorized()).resolves.toBeUndefined()
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it('TestErrorMessage', () => {
+    // ApiError 保留后端中文消息；其余异常一律归一为统一的中文网络提示
+    expect(errorMessage(new ApiError(500, '后端消息'))).toBe('后端消息')
+    expect(errorMessage(new TypeError('Failed to fetch'))).toBe('网络异常，请稍后重试')
+    expect(errorMessage('未知错误')).toBe('网络异常，请稍后重试')
   })
 })

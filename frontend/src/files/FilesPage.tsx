@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { listFiles, trashFiles } from '../api/files'
 import type { Entry, MoveResult } from '../api/files'
+import { errorMessage } from '../api/client'
 import { isAudio, isVideo } from '../api/media'
 import { usePlayer } from '../player/PlayerContext'
 import type { Track } from '../player/PlayerContext'
@@ -41,7 +42,7 @@ export function FilesPage() {
   // 通配段参数（react-router 中参数名为 '*'），如 /files/a/b → 'a/b'
   const params = useParams()
   const navigate = useNavigate()
-  const { play } = usePlayer()
+  const { play, playing, toggle } = usePlayer()
   // 当前目录条目列表（null 表示加载中）与错误消息
   const [entries, setEntries] = useState<Entry[] | null>(null)
   const [error, setError] = useState('')
@@ -69,8 +70,8 @@ export function FilesPage() {
       })
       .catch((e: unknown) => {
         if (cancelled) return
-        // ApiError.message 即后端 {"error"} 的中文消息，直接展示不吞错
-        setError(e instanceof Error ? e.message : '加载失败')
+        // ApiError 展示后端中文消息；断网等原生异常统一转为中文网络提示
+        setError(errorMessage(e))
       })
     return () => {
       cancelled = true
@@ -92,6 +93,8 @@ export function FilesPage() {
   const handlePlay = (entry: Entry, relPath: string) => {
     if (entries === null) return
     if (isVideo(entry.name)) {
+      // 打开视频模态前先暂停正在播放的音频，避免两路声音叠加
+      if (playing) toggle()
       setVideoTrack(toTrack(path, entry))
       return
     }

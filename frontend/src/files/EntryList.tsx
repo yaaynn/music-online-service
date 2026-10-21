@@ -2,9 +2,11 @@
 // mode='files' 为常规文件操作（播放/下载/重命名/移动/删除）；mode='trash' 为回收站
 // （隐藏播放入口，显示"原路径"列与"恢复"按钮，恢复逻辑经 onRestore 回调由父组件接线）
 import { Link } from 'react-router-dom'
+import type { MouseEvent } from 'react'
 import { downloadUrl } from '../api/files'
 import type { Entry } from '../api/files'
 import { coverUrl, isAudio, isVideo } from '../api/media'
+import { ensureAuthorized, UNAUTHORIZED_EVENT } from '../api/client'
 
 // 播放回调：entry 为被点击的条目，relPath 为其目录相对路径（行为由父组件决定：音频入队/视频模态）
 export type OnPlay = (entry: Entry, relPath: string) => void
@@ -60,6 +62,31 @@ function baseOf(mode: ListMode): string {
   return mode === 'trash' ? '/trash' : '/files'
 }
 
+// 把相对路径逐段 percent 编码，仅用于路由 path 段：
+// 目录名含 # ? % 时避免被解析成 hash/query；API 的 relPath（data-path/下载 query）保持原值
+function encodePathSegments(path: string): string {
+  return path.split('/').map(encodeURIComponent).join('/')
+}
+
+// 下载点击：<a> 下载不经过 api()，拿不到 401，先经 me() 确认会话。
+// 401 会广播 UNAUTHORIZED_EVENT 触发全局登录重定向；此时绝不发起下载，
+// 否则会下载到内容为 {"error":"未登录"} 的文件。网络异常时 ensureAuthorized 静默返回，照常下载
+async function handleDownload(e: MouseEvent<HTMLAnchorElement>, relPath: string): Promise<void> {
+  // 保留 href 供右键/新标签使用，左键点击走会话校验后的手动导航
+  e.preventDefault()
+  let unauthorized = false
+  const markUnauthorized = () => { unauthorized = true }
+  window.addEventListener(UNAUTHORIZED_EVENT, markUnauthorized)
+  try {
+    await ensureAuthorized()
+  } finally {
+    window.removeEventListener(UNAUTHORIZED_EVENT, markUnauthorized)
+  }
+  // 已广播 401 或已落在登录页：交由全局重定向，不发起下载导航
+  if (unauthorized || window.location.pathname.includes('/login')) return
+  window.location.href = downloadUrl(relPath)
+}
+
 // 操作列：trash 模式只显示"恢复"；files 模式按需渲染播放（仅音视频行）、下载（仅文件行）
 // 与重命名/移动/删除（仅在父组件传入对应回调时渲染）；行按钮的 aria-label 带条目名，
 // 避免与工具栏按钮或其他行的同名按钮在无障碍查询时混淆
@@ -93,7 +120,12 @@ function renderActions(entry: Entry, relPath: string, mode: ListMode, handlers: 
         </button>
       )}
       {!entry.isDir && (
-        <a className="entry-action" href={downloadUrl(relPath)} download>
+        <a
+          className="entry-action"
+          href={downloadUrl(relPath)}
+          download
+          onClick={(e) => { void handleDownload(e, relPath) }}
+        >
           下载
         </a>
       )}
@@ -194,13 +226,11 @@ export function EntryList({
               </td>
               <td>
                 {/* 目录名可点击进入下级；链接前缀按模式区分（常规文件页 /files、回收站 /trash）；
-                    文件名为纯文本 */}
+                    path 段逐段编码（# ? % 不转义会被解析成 hash/query）；文件名为纯文本 */}
                 {entry.isDir ? (
                   <Link
                     className="entry-name"
-                    to={currentPath === ''
-                      ? `${baseOf(mode)}/${entry.name}`
-                      : `${baseOf(mode)}/${currentPath}/${entry.name}`}
+                    to={`${baseOf(mode)}/${encodePathSegments(relPath)}`}
                   >
                     {entry.name}
                   </Link>

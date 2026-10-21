@@ -1,7 +1,7 @@
 // 目录浏览页测试：条目渲染、URL→请求同步（语义值与原始编码 query）、面包屑导航、
 // 特殊字符文件名（引号/空格/前导点）、空目录与错误分支、播放接入（音频入队/视频模态），
 // 以及文件操作（新建文件夹/重命名/多选进回收站/批量移动）的请求契约与 UI 反馈
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Route, Routes } from 'react-router-dom'
@@ -153,6 +153,42 @@ describe('目录浏览页', () => {
     renderFilesPage('/files')
     expect(await screen.findByText('读取目录失败')).toBeInTheDocument()
   })
+
+  it('TestNetworkErrorShowsChinese', async () => {
+    // 断网时 fetch 直接抛 TypeError('Failed to fetch')：页面必须显示统一中文提示
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new TypeError('Failed to fetch'))
+    try {
+      renderFilesPage('/files')
+      expect(await screen.findByText('网络异常，请稍后重试')).toBeInTheDocument()
+      expect(screen.queryByText('Failed to fetch')).not.toBeInTheDocument()
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it('TestDirLinkEncodesSpecialChars', async () => {
+    // 目录名含 # ? %：路由 path 段必须编码，避免被解析成 hash/query；
+    // 点击后列表请求的 path 语义值应还原为原始目录名
+    const paths: string[] = []
+    server.use(
+      http.get('*/api/files', ({ request }) => {
+        const path = new URL(request.url).searchParams.get('path') ?? ''
+        paths.push(path)
+        return HttpResponse.json(path === ''
+          ? [{ name: 'a#b?c%d', isDir: true, size: 0, modTime: '2026-01-01T00:00:00Z', media: null }]
+          : [])
+      }),
+    )
+    renderFilesPage('/files')
+    const link = await screen.findByRole('link', { name: 'a#b?c%d' })
+    // 链接的 path 段为 percent 编码形态
+    expect(link).toHaveAttribute('href', `/files/${encodeURIComponent('a#b?c%d')}`)
+    const user = userEvent.setup()
+    await user.click(link)
+    // 进入目录后请求的 path 语义值为原始名称（useParams 已解码）
+    await waitFor(() => expect(paths).toEqual(['', 'a#b?c%d']))
+  })
 })
 
 describe('目录浏览页 · 播放接入', () => {
@@ -198,6 +234,37 @@ describe('目录浏览页 · 播放接入', () => {
     // 点击关闭按钮 → 模态卸载，video 元素移除（停止播放）
     await user.click(screen.getByRole('button', { name: '关闭' }))
     expect(document.querySelector('video')).toBeNull()
+  })
+
+  it('TestVideoPlayPausesAudio', async () => {
+    // 目录内同时有音频与视频：音频播放中点视频"播放"必须先暂停音频，避免两路声音叠加
+    server.use(
+      http.get('*/api/files', () =>
+        HttpResponse.json([
+          { name: 'a.mp3', isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z',
+            media: { title: 'A', artist: '', album: '', hasCover: false } },
+          { name: 'b.mp4', isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z', media: null },
+        ])),
+    )
+    const view = renderFilesPage('/files', true)
+    // 用实例级桩维护 paused 状态（setup 的原型桩不反映真实播放态）
+    const audio = document.querySelector('audio')!
+    let paused = true
+    Object.defineProperty(audio, 'paused', { configurable: true, get: () => paused })
+    audio.play = () => { paused = false; return Promise.resolve() }
+    audio.pause = () => { paused = true }
+    const user = userEvent.setup()
+    // 先播放音频
+    const audioRow = (await screen.findByText('a.mp3')).closest('tr')!
+    await user.click(within(audioRow).getByRole('button', { name: '播放' }))
+    await waitFor(() => expect(latestPlayer!.playing).toBe(true))
+    expect(audio.paused).toBe(false)
+    // 再点视频播放 → 音频被暂停、视频模态打开
+    const videoRow = screen.getByText('b.mp4').closest('tr')!
+    await user.click(within(videoRow).getByRole('button', { name: '播放' }))
+    expect(document.querySelector('video')).not.toBeNull()
+    expect(audio.paused).toBe(true)
+    view.unmount()
   })
 })
 

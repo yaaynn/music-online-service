@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { listTrash, move } from '../api/files'
 import type { Entry } from '../api/files'
+import { errorMessage } from '../api/client'
 import { EntryList } from '../files/EntryList'
 
 // 把路由通配段规整为回收站相对路径：去掉首尾斜杠，回收站根为 ''
@@ -38,8 +39,8 @@ export function TrashPage() {
       })
       .catch((e: unknown) => {
         if (cancelled) return
-        // ApiError.message 即后端 {"error"} 的中文消息，直接展示不吞错
-        setError(e instanceof Error ? e.message : '加载失败')
+        // ApiError 展示后端中文消息；断网等原生异常统一转为中文网络提示
+        setError(errorMessage(e))
       })
     return () => {
       cancelled = true
@@ -67,7 +68,7 @@ export function TrashPage() {
         setRefresh((r) => r + 1)
       })
       .catch((e: unknown) => {
-        setError(e instanceof Error ? e.message : '恢复失败')
+        setError(errorMessage(e))
       })
   }
 

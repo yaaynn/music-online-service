@@ -193,14 +193,26 @@ export function UploadConflictDialog({ fileName, reason, onConfirm, onSkip, onCl
   onSkip: () => void             // 跳过：放弃该文件
   onClose: () => void            // 取消：中止上传
 }) {
-  const [name, setName] = useState(fileName) // 新文件名输入（预填原名，便于就地修改）
+  // 新文件名输入初始为空：若预填原名，用户不改名直接点"覆盖"必然再次 409
+  const [name, setName] = useState('')
+  // 空名校验提示：非空时覆盖对话框上的后端原因（原因仍保留在提交前的提示文案里）
+  const [nameError, setNameError] = useState('')
+  // 提交：空名就地报错且不关闭对话框；否则把新文件名交回上传队列继续重试
+  const submit = () => {
+    const trimmed = name.trim()
+    if (trimmed === '') {
+      setNameError('请输入新文件名')
+      return
+    }
+    onConfirm(trimmed)
+  }
   return (
     <Dialog
       title="文件已存在"
-      error={reason}
+      error={nameError !== '' ? nameError : reason}
       busy={false}
       onClose={onClose}
-      onSubmit={() => onConfirm(name)}
+      onSubmit={submit}
       confirmText="覆盖"
       extraActions={
         <button type="button" className="dialog-btn" onClick={onSkip}>
@@ -209,12 +221,16 @@ export function UploadConflictDialog({ fileName, reason, onConfirm, onSkip, onCl
       }
     >
       <p className="dialog-message">目标位置已存在同名文件「{fileName}」，输入新文件名后可覆盖上传。</p>
+      {/* 新文件名：输入变化时清除空名提示 */}
       <div className="form-field">
         <label htmlFor="dialog-conflict-name">新文件名</label>
         <input
           id="dialog-conflict-name"
           value={name}
-          onChange={(e) => setName(e.target.value)}
+          onChange={(e) => {
+            setName(e.target.value)
+            setNameError('')
+          }}
         />
       </div>
     </Dialog>
