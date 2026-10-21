@@ -12,6 +12,7 @@ import type { Track } from '../player/PlayerContext'
 import { VideoModal } from '../player/VideoModal'
 import { EntryList } from './EntryList'
 import { MkdirDialog, RenameDialog, MoveDialog, ConfirmDialog, summarizeMoveResults } from './Dialogs'
+import { UploadButton } from '../upload/UploadButton'
 
 // 把路由通配段规整为目录相对路径：去掉首尾斜杠，根目录为 ''
 function normalizePath(wild: string | undefined): string {
@@ -155,11 +156,13 @@ export function FilesPage() {
           )
         })}
       </nav>
-      {/* 工具栏："新建文件夹"常驻；勾选条目后（多选模式）追加"移动/删除" */}
+      {/* 工具栏："新建文件夹"与"上传"常驻；勾选条目后（多选模式）追加"移动/删除" */}
       <div className="files-toolbar">
         <button type="button" className="btn-toolbar" onClick={openNewFolder}>
           新建文件夹
         </button>
+        {/* 上传入口：选择文件分片上传到当前目录，全部处理完后刷新列表 */}
+        <UploadButton currentPath={path} onUploaded={() => setRefresh((r) => r + 1)} />
         {selected.size > 0 && (
           <>
             {/* 展开集合为数组：Set 保持勾选顺序，即请求体中 paths 的顺序 */}

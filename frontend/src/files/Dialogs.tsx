@@ -10,8 +10,9 @@ import type { MoveResult } from '../api/files'
 // 弹窗骨架：所有文件操作对话框共用。
 // title 标题；children 表单体；error 就地错误提示（后端中文消息）；busy 提交中（禁用按钮防重复提交）；
 // onClose 取消（点遮罩/取消按钮，成功后也经此关闭）；onSubmit 点确定（form submit 触发，支持回车提交）；
-// confirmText 确定按钮文案（默认"确定"）
-function Dialog({ title, children, error, busy, onClose, onSubmit, confirmText = '确定' }: {
+// confirmText 确定按钮文案（默认"确定"）；extraActions 额外动作按钮（渲染在取消按钮左侧，
+// 保证与取消/确定并排出现在动作行内）
+function Dialog({ title, children, error, busy, onClose, onSubmit, confirmText = '确定', extraActions }: {
   title: string
   children: ReactNode
   error: string
@@ -19,6 +20,7 @@ function Dialog({ title, children, error, busy, onClose, onSubmit, confirmText =
   onClose: () => void
   onSubmit: () => void
   confirmText?: string
+  extraActions?: ReactNode
 }) {
   return (
     // 点击遮罩视为取消；点击面板内部阻止冒泡避免误关
@@ -30,6 +32,8 @@ function Dialog({ title, children, error, busy, onClose, onSubmit, confirmText =
         <form onSubmit={(e) => { e.preventDefault(); onSubmit() }}>
           {children}
           <div className="dialog-actions">
+            {/* 额外动作按钮（如冲突框的"跳过"）排在取消之前，与取消/确定并排 */}
+            {extraActions}
             <button type="button" className="dialog-btn" onClick={onClose} disabled={busy}>
               取消
             </button>
@@ -178,26 +182,41 @@ export function ConfirmDialog({ title, message, onClose, onConfirm }: {
   )
 }
 
-// 上传冲突对话框（任务 6 上传功能使用，此处预留）：目标位置已存在同名文件时询问覆盖/跳过
-export function UploadConflictDialog({ fileName, onOverwrite, onSkip, onClose }: {
-  fileName: string        // 冲突的文件名
-  onOverwrite: () => void // 选择覆盖（确定按钮）
-  onSkip: () => void      // 选择跳过
-  onClose: () => void     // 取消
+// 上传冲突对话框：目标位置已存在同名文件（后端 409）时展示后端原因，
+// 用户可输入新文件名后覆盖（仅重发 complete）、跳过该文件或取消上传；
+// "跳过"按钮经 extraActions 进动作行，与取消/覆盖并排（修正 M4-5：
+// 原预留版把跳过渲染在表单体内、动作行之前）
+export function UploadConflictDialog({ fileName, reason, onConfirm, onSkip, onClose }: {
+  fileName: string               // 冲突的原文件名
+  reason: string                 // 后端返回的冲突原因（error 中文文案）
+  onConfirm: (newName: string) => void // 覆盖：以输入框中的新文件名继续上传
+  onSkip: () => void             // 跳过：放弃该文件
+  onClose: () => void            // 取消：中止上传
 }) {
+  const [name, setName] = useState(fileName) // 新文件名输入（预填原名，便于就地修改）
   return (
     <Dialog
       title="文件已存在"
-      error=""
+      error={reason}
       busy={false}
       onClose={onClose}
-      onSubmit={onOverwrite}
+      onSubmit={() => onConfirm(name)}
       confirmText="覆盖"
+      extraActions={
+        <button type="button" className="dialog-btn" onClick={onSkip}>
+          跳过
+        </button>
+      }
     >
-      <p className="dialog-message">目标位置已存在同名文件「{fileName}」，是否覆盖？</p>
-      <button type="button" className="dialog-btn" onClick={onSkip}>
-        跳过
-      </button>
+      <p className="dialog-message">目标位置已存在同名文件「{fileName}」，输入新文件名后可覆盖上传。</p>
+      <div className="form-field">
+        <label htmlFor="dialog-conflict-name">新文件名</label>
+        <input
+          id="dialog-conflict-name"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+        />
+      </div>
     </Dialog>
   )
 }

@@ -640,3 +640,24 @@ a.entry-name:hover {
   opacity: 0.6;
   cursor: not-allowed;
 }
+
+/* ===== 上传（工具栏入口 + 状态条） ===== */
+/* 视觉隐藏的文件选择框：由"上传"按钮代为触发；保持 1px 尺寸与 opacity 0
+   而非 display:none，保留可聚焦/可交互（无障碍与测试可触达） */
+.upload-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+}
+
+/* 上传状态条：上传中的"文件名 百分比"提示 */
+.upload-progress {
+  color: var(--color-text-muted);
+}
+
+/* 上传失败提示（后端中文消息就地显示） */
+.upload-error {
+  color: var(--color-danger);
+}
