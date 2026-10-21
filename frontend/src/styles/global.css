@@ -200,3 +200,153 @@ input {
   justify-content: center;
   color: var(--color-text-muted);
 }
+
+/* ===== 目录浏览页 ===== */
+.files-page {
+  max-width: 960px;
+}
+
+/* 面包屑：横向排列，分隔符用 ::before 注入 */
+.breadcrumb {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 0;
+  margin-bottom: 14px;
+}
+
+/* 面包屑相邻项之间插入分隔符 */
+.breadcrumb > * + *::before {
+  content: '/';
+  color: var(--color-text-muted);
+  margin: 0 8px 0 2px;
+}
+
+/* 面包屑根级与中间级：按钮做成链接样式（点击导航到对应目录） */
+.breadcrumb-root,
+.breadcrumb-link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--color-primary);
+}
+
+.breadcrumb-root:hover,
+.breadcrumb-link:hover {
+  text-decoration: underline;
+}
+
+/* 面包屑当前级：不可点的纯文本 */
+.breadcrumb-current {
+  color: var(--color-text-muted);
+}
+
+/* 条目列表表格 */
+.entry-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.entry-table th,
+.entry-table td {
+  padding: 10px 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--color-border);
+}
+
+/* 末行不画分隔线（圆角容器内更整洁） */
+.entry-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.entry-table th {
+  font-weight: 500;
+  color: var(--color-text-muted);
+}
+
+.entry-table tbody tr:hover {
+  background: #f7f9fc;
+}
+
+/* 图标列固定宽度，避免长文件名挤压 */
+.entry-col-icon {
+  width: 72px;
+  white-space: nowrap;
+}
+
+/* 封面缩略图：随图标同行展示 */
+.entry-icon {
+  margin-right: 6px;
+}
+
+.entry-cover {
+  width: 28px;
+  height: 28px;
+  object-fit: cover;
+  border-radius: 4px;
+  vertical-align: middle;
+  margin-right: 6px;
+}
+
+/* 目录名链接：默认无下划线，悬停变色 */
+a.entry-name {
+  color: var(--color-text);
+  text-decoration: none;
+}
+
+a.entry-name:hover {
+  color: var(--color-primary);
+}
+
+/* 次要信息列弱化展示 */
+.entry-label,
+.entry-size,
+.entry-time {
+  color: var(--color-text-muted);
+}
+
+/* 操作列：不换行，按钮/链接做成文字操作样式 */
+.entry-actions {
+  white-space: nowrap;
+}
+
+.entry-action {
+  padding: 0;
+  margin-right: 12px;
+  border: none;
+  background: none;
+  color: var(--color-primary);
+  text-decoration: none;
+}
+
+.entry-action:last-child {
+  margin-right: 0;
+}
+
+.entry-action:hover {
+  text-decoration: underline;
+}
+
+/* 空目录提示 */
+.entry-empty {
+  padding: 40px;
+  text-align: center;
+  color: var(--color-text-muted);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+
+/* 列表错误与加载提示 */
+.files-error {
+  color: var(--color-danger);
+}
+
+.files-loading {
+  color: var(--color-text-muted);
+}
