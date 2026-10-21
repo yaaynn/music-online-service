@@ -1,0 +1,116 @@
+// 回收站页测试：列表渲染（条目/恢复按钮/顶部固定提示）、恢复请求契约（根级与嵌套的
+// move body）、恢复失败时展示后端中文错误、空站提示
+import { describe, expect, it } from 'vitest'
+import { screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { Route, Routes } from 'react-router-dom'
+import { http, HttpResponse } from 'msw'
+import type { Entry } from '../api/files'
+import { TrashPage } from './TrashPage'
+import { renderWithProviders } from '../test/helpers'
+import { server } from '../test/msw-handlers'
+
+// 在指定 /trash 子路径下以已登录状态渲染回收站页
+// （MemoryRouter 内挂通配路由，让 useParams 能解析出回收站相对路径）
+function renderTrashPage(route: string) {
+  return renderWithProviders(
+    <Routes>
+      <Route path="/trash/*" element={<TrashPage />} />
+    </Routes>,
+    { route, user: 'alice' },
+  )
+}
+
+// 构造回收站文件条目（media 置 null，大小 1 字节）
+function trashEntry(name: string): Entry {
+  return { name, isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z', media: null }
+}
+
+// 覆盖回收站列表接口为固定条目，同时收集每次请求的 path
+// （供"恢复成功后重新拉列表"断言）
+function trackTrashList(entries: Entry[]): { paths: string[] } {
+  const paths: string[] = []
+  server.use(
+    http.get('*/api/trash', ({ request }) => {
+      paths.push(new URL(request.url).searchParams.get('path') ?? '')
+      return HttpResponse.json(entries)
+    }),
+  )
+  return { paths }
+}
+
+describe('回收站页', () => {
+  it('TestTrashList', async () => {
+    server.use(
+      http.get('*/api/trash', () =>
+        HttpResponse.json([
+          { name: 'a.mp3', isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z', media: null },
+        ])),
+    )
+    renderTrashPage('/trash')
+    // 条目渲染（名称与"原路径"列都会出现 a.mp3，故用 findAllByText 断言至少出现一次）
+    const cells = await screen.findAllByText('a.mp3')
+    expect(cells.length).toBeGreaterThan(0)
+    // 条目行内有"恢复"按钮
+    expect(screen.getByRole('button', { name: '恢复 a.mp3' })).toBeInTheDocument()
+    // 页面顶部固定提示
+    expect(screen.getByText('删除即移入回收站，不提供真删除')).toBeInTheDocument()
+  })
+
+  it('TestRestoreRootItem', async () => {
+    const { paths } = trackTrashList([trashEntry('a.mp3')])
+    // 收集 move 请求体（恢复即调用 /api/files/move）
+    const bodies: unknown[] = []
+    server.use(
+      http.post('*/api/files/move', async ({ request }) => {
+        bodies.push(await request.json())
+        return HttpResponse.json([{ src: '.trash/a.mp3', ok: true, finalPath: 'a.mp3' }])
+      }),
+    )
+    renderTrashPage('/trash')
+    const user = userEvent.setup()
+    // 点击 a.mp3 行的"恢复"按钮
+    await user.click(await screen.findByRole('button', { name: '恢复 a.mp3' }))
+    // 契约断言：根级条目恢复 → body {paths:[".trash/a.mp3"],destDir:""}
+    await waitFor(() => expect(bodies).toEqual([{ paths: ['.trash/a.mp3'], destDir: '' }]))
+    // 恢复成功后重新拉取回收站列表
+    await waitFor(() => expect(paths).toEqual(['', '']))
+  })
+
+  it('TestRestoreNested', async () => {
+    trackTrashList([trashEntry('a.mp3')])
+    const bodies: unknown[] = []
+    server.use(
+      http.post('*/api/files/move', async ({ request }) => {
+        bodies.push(await request.json())
+        return HttpResponse.json([{ src: '.trash/music/a.mp3', ok: true, finalPath: 'music/a.mp3' }])
+      }),
+    )
+    // 直接以嵌套路径进入回收站子目录
+    renderTrashPage('/trash/music')
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: '恢复 a.mp3' }))
+    // 契约断言：嵌套条目恢复 → body {paths:[".trash/music/a.mp3"],destDir:"music"}
+    await waitFor(() => expect(bodies).toEqual([{ paths: ['.trash/music/a.mp3'], destDir: 'music' }]))
+  })
+
+  it('TestRestoreError', async () => {
+    trackTrashList([trashEntry('a.mp3')])
+    // move 返回逐项结果：该项失败并携带中文 error
+    server.use(
+      http.post('*/api/files/move', () =>
+        HttpResponse.json([{ src: '.trash/a.mp3', ok: false, error: '目标目录不存在' }])),
+    )
+    renderTrashPage('/trash')
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: '恢复 a.mp3' }))
+    // 页面直接展示该中文错误消息，不吞错
+    expect(await screen.findByText('目标目录不存在')).toBeInTheDocument()
+  })
+
+  it('TestTrashEmpty', async () => {
+    // 默认 handler 即返回 []：页面应显示"回收站是空的"
+    renderTrashPage('/trash')
+    expect(await screen.findByText('回收站是空的')).toBeInTheDocument()
+  })
+})

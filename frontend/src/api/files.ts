@@ -67,3 +67,11 @@ export function trashFiles(paths: string[]): Promise<MoveResult[]> {
     body: JSON.stringify({ paths }),
   })
 }
+
+// 回收站列表：以后端 .trash 目录为根列出被删除条目；
+// path 为相对 .trash 的路径，'' 表示回收站根（此时请求不带 query）。
+// 与 listFiles 同构：返回 Entry 数组，回收站不存在时后端返回 []
+export function listTrash(path: string): Promise<Entry[]> {
+  const query = path === '' ? '' : `?path=${encodeURIComponent(path)}`
+  return api<Entry[]>(`/api/trash${query}`)
+}

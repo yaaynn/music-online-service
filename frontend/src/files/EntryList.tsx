@@ -1,5 +1,6 @@
 // 条目列表：以表格展示当前目录内容（复选框、图标/封面、名称、标签、大小、修改时间与操作）
-// mode='files' 为常规文件操作（播放/下载/重命名/移动/删除）；mode='trash' 为回收站（显示"恢复"，恢复逻辑由任务 5 接线）
+// mode='files' 为常规文件操作（播放/下载/重命名/移动/删除）；mode='trash' 为回收站
+// （隐藏播放入口，显示"原路径"列与"恢复"按钮，恢复逻辑经 onRestore 回调由父组件接线）
 import { Link } from 'react-router-dom'
 import { downloadUrl } from '../api/files'
 import type { Entry } from '../api/files'
@@ -54,6 +55,11 @@ function relPathOf(currentPath: string, name: string): string {
   return currentPath === '' ? name : `${currentPath}/${name}`
 }
 
+// 目录链接的路由前缀：常规文件页为 /files，回收站为 /trash（进入 .trash 子目录）
+function baseOf(mode: ListMode): string {
+  return mode === 'trash' ? '/trash' : '/files'
+}
+
 // 操作列：trash 模式只显示"恢复"；files 模式按需渲染播放（仅音视频行）、下载（仅文件行）
 // 与重命名/移动/删除（仅在父组件传入对应回调时渲染）；行按钮的 aria-label 带条目名，
 // 避免与工具栏按钮或其他行的同名按钮在无障碍查询时混淆
@@ -65,7 +71,7 @@ function renderActions(entry: Entry, relPath: string, mode: ListMode, handlers: 
   onRestore?: (relPath: string) => void
 }) {
   const { onPlay, onRename, onMove, onDelete, onRestore } = handlers
-  // 回收站模式：恢复按钮（未传 onRestore 时点击不动作，恢复逻辑属任务 5）
+  // 回收站模式：只渲染"恢复"按钮（回收站内不提供播放/下载等操作），点击经 onRestore 上报父组件
   if (mode === 'trash') {
     return (
       <button
@@ -80,7 +86,8 @@ function renderActions(entry: Entry, relPath: string, mode: ListMode, handlers: 
   }
   return (
     <>
-      {playable(entry) && (
+      {/* 播放仅对文件开放：目录即使名字带音视频扩展名（如 x.mp3/）也不是媒体，须排除 */}
+      {!entry.isDir && playable(entry) && (
         <button type="button" className="entry-action" onClick={() => onPlay(entry, relPath)}>
           播放
         </button>
@@ -112,7 +119,7 @@ function renderActions(entry: Entry, relPath: string, mode: ListMode, handlers: 
 // 条目列表组件：entries 为当前目录条目；currentPath 用于拼条目相对路径（封面/下载/进入目录/播放）；
 // onPlay 为播放按钮回调（由文件页接线到播放器）；selected/onToggleSelect 为多选状态与回调
 // （传入 onToggleSelect 才渲染复选框列，勾选状态以相对路径为键由父组件持有）；
-// mode 默认 'files'；置为 'trash' 时操作列只显示"恢复"按钮
+// mode 默认 'files'；置为 'trash' 时额外展示"原路径"列，操作列只显示"恢复"按钮
 export function EntryList({
   entries,
   currentPath,
@@ -148,6 +155,8 @@ export function EntryList({
           {onToggleSelect && <th className="entry-col-select" aria-label="选择"></th>}
           <th className="entry-col-icon" aria-label="类型"></th>
           <th>名称</th>
+          {/* 回收站模式额外展示"原路径"列（条目相对 .trash 的路径） */}
+          {mode === 'trash' && <th>原路径</th>}
           <th>标签</th>
           <th>大小</th>
           <th>修改时间</th>
@@ -184,11 +193,14 @@ export function EntryList({
                 )}
               </td>
               <td>
-                {/* 目录名可点击进入下级；文件名为纯文本 */}
+                {/* 目录名可点击进入下级；链接前缀按模式区分（常规文件页 /files、回收站 /trash）；
+                    文件名为纯文本 */}
                 {entry.isDir ? (
                   <Link
                     className="entry-name"
-                    to={currentPath === '' ? `/files/${entry.name}` : `/files/${currentPath}/${entry.name}`}
+                    to={currentPath === ''
+                      ? `${baseOf(mode)}/${entry.name}`
+                      : `${baseOf(mode)}/${currentPath}/${entry.name}`}
                   >
                     {entry.name}
                   </Link>
@@ -196,6 +208,8 @@ export function EntryList({
                   <span className="entry-name">{entry.name}</span>
                 )}
               </td>
+              {/* 回收站模式的"原路径"列：显示条目相对 .trash 的路径（即被删前的原位置） */}
+              {mode === 'trash' && <td className="entry-original-path">{relPath}</td>}
               <td className="entry-label">{labelOf(entry)}</td>
               {/* 目录大小无意义，显示占位符 */}
               <td className="entry-size">{entry.isDir ? '—' : formatSize(entry.size)}</td>

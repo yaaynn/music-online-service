@@ -185,12 +185,15 @@ input {
   padding-bottom: 84px;
 }
 
-/* ===== 占位页（后续任务替换为真实组件） ===== */
-.page-placeholder {
-  padding: 40px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: 10px;
+/* ===== 回收站页 ===== */
+/* 页面容器：与文件页同宽，复用面包屑与条目表格样式 */
+.trash-page {
+  max-width: 960px;
+}
+
+/* 顶部固定提示："删除即移入回收站，不提供真删除" */
+.trash-hint {
+  margin: 0 0 12px;
   color: var(--color-text-muted);
 }
 
@@ -305,8 +308,9 @@ a.entry-name:hover {
   color: var(--color-primary);
 }
 
-/* 次要信息列弱化展示 */
+/* 次要信息列弱化展示（含回收站"原路径"列） */
 .entry-label,
+.entry-original-path,
 .entry-size,
 .entry-time {
   color: var(--color-text-muted);

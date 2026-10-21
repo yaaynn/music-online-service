@@ -1,14 +1,10 @@
-// 应用路由骨架：登录页 + 受保护的主布局（文件页/回收站占位页）
+// 应用路由骨架：登录页 + 受保护的主布局（文件页/回收站页）
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { AuthProvider, RequireAuth } from './auth/AuthContext'
 import { LoginPage } from './auth/LoginPage'
 import { AppLayout } from './layout/AppLayout'
 import { FilesPage } from './files/FilesPage'
-
-// 回收站页占位组件：只显示页面名的最小实现，后续任务替换为真实组件
-function TrashPlaceholder() {
-  return <div className="page-placeholder">回收站</div>
-}
+import { TrashPage } from './trash/TrashPage'
 
 export default function App() {
   return (
@@ -21,7 +17,8 @@ export default function App() {
         <Route element={<RequireAuth><AppLayout /></RequireAuth>}>
           {/* 文件页：目录浏览（面包屑与条目列表），路径保持 /files/* 通配 */}
           <Route path="/files/*" element={<FilesPage />} />
-          <Route path="/trash/*" element={<TrashPlaceholder />} />
+          {/* 回收站页：被删条目列表与恢复，路径保持 /trash/* 通配 */}
+          <Route path="/trash/*" element={<TrashPage />} />
         </Route>
         {/* 其余路径一律回到文件页 */}
         <Route path="*" element={<Navigate to="/files" replace />} />
