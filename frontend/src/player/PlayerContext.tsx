@@ -58,9 +58,14 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     setIndex(idx)
     setPlaying(true)
     setPlayError(null)
+    // 换曲时复位进度与时长：避免新曲 timeupdate 到来前进度条沿用上一曲的刻度
+    setPosition(0)
+    setDuration(0)
     if (audioEl) {
       audioEl.src = streamUrl(tracks[idx].path)
-      void audioEl.play()
+      // play() 可能因格式不支持而 reject（NotSupportedError）：必须 catch，
+      // 否则 void 丢弃会变成未处理的 Promise 拒绝；失败细节由 error 事件统一兜底展示
+      audioEl.play().catch(() => { /* 失败经 error 事件统一兜底展示 */ })
     }
   }, [audioEl])
 
@@ -76,7 +81,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       audioEl.pause()
       setPlaying(false)
     } else {
-      void audioEl.play()
+      // 恢复播放：play() 同样可能 reject（格式不支持等），catch 避免未处理拒绝；
+      // 失败细节由 error 事件统一兜底展示
+      audioEl.play().catch(() => { /* 失败经 error 事件统一兜底展示 */ })
       setPlaying(true)
     }
   }, [audioEl, current, playing])
@@ -136,6 +143,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     const handleEnded = () => { next() }
     const handleError = () => {
       if (current !== null) setPlayError(current)
+      // 播放失败后音频已经停止：同步复位播放态，避免底栏仍显示"暂停"可续播的假象
+      setPlaying(false)
     }
     audioEl.addEventListener('timeupdate', handleTimeUpdate)
     audioEl.addEventListener('ended', handleEnded)

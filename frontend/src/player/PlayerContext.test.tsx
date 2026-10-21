@@ -118,4 +118,21 @@ describe('播放器上下文', () => {
     const link = screen.getByRole('link', { name: '下载该文件' })
     expect(link).toHaveAttribute('href', downloadUrl(trackA.path))
   })
+
+  it('TestPlayRejectionSilent', async () => {
+    // 覆盖 setup 桩的返回值：让 play() 返回被拒绝的 Promise，
+    // 模拟真实浏览器对不支持格式抛 NotSupportedError 的行为
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockRejectedValue(new Error('NotSupportedError'))
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA], 0) })
+    // 等待微任务队列清空：若 play() 的拒绝未被 catch（旧实现 void 丢弃），
+    // 这里会以未处理拒绝的形式被 vitest 捕获并导致本用例失败
+    await Promise.resolve()
+    const audio = document.querySelector('audio')!
+    // 真实浏览器中 play() reject 时元素同时派发 error 事件，此处模拟触发兜底路径
+    act(() => { audio.dispatchEvent(new Event('error')) })
+    // 兜底生效：出错曲目被记录、播放态复位（不会停留在"暂停可续播"假象）
+    expect(rp.player.playError).toBe(trackA)
+    expect(rp.player.playing).toBe(false)
+  })
 })
