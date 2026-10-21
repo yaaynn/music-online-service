@@ -1,0 +1,77 @@
+// 文件域接口封装与类型定义：目录列表、下载地址等
+// 文件相关类型统一定义在本文件，供文件页/回收站等模块复用
+import { api } from './client'
+
+// 音频标签信息：有标签但字段缺失时为零值对象（空串/false）
+export interface MediaInfo {
+  title: string      // 曲目标题
+  artist: string     // 艺术家
+  album: string      // 专辑
+  hasCover: boolean  // 是否内嵌封面图
+}
+
+// 目录条目：name 为当前目录下的名称；size 单位字节；modTime 为 RFC3339 时间；
+// media 仅音频有（无标签时为零值对象），目录为 null
+export interface Entry {
+  name: string
+  isDir: boolean
+  size: number
+  modTime: string
+  media: MediaInfo | null
+}
+
+// 移动操作的单项结果（任务 4 的移动/移入回收站功能使用，此处先行统一定义）
+export interface MoveResult {
+  src: string        // 原相对路径
+  ok: boolean        // 该项是否成功
+  finalPath?: string // 成功时的落位路径
+  error?: string     // 失败时的中文原因
+}
+
+// 列出目录内容：path 为相对路径，'' 表示根目录（此时请求不带 query）
+export function listFiles(path: string): Promise<Entry[]> {
+  const query = path === '' ? '' : `?path=${encodeURIComponent(path)}`
+  return api<Entry[]>(`/api/files${query}`)
+}
+
+// 下载地址：相对路径经编码后拼入 query，交给浏览器直接下载
+export function downloadUrl(path: string): string {
+  return `/api/files/download?path=${encodeURIComponent(path)}`
+}
+
+// 新建目录：path 为新目录的完整相对路径（含新目录名）；目录已存在时后端返回 409
+export function mkdir(path: string): Promise<void> {
+  return api<void>('/api/files/mkdir', { method: 'POST', body: JSON.stringify({ path }) })
+}
+
+// 重命名：path 为原条目的相对路径，newName 为新名称（仅名称、不含路径）；成功返回新相对路径
+export function rename(path: string, newName: string): Promise<{ path: string }> {
+  return api<{ path: string }>('/api/files/rename', {
+    method: 'POST',
+    body: JSON.stringify({ path, newName }),
+  })
+}
+
+// 批量移动：paths 为条目相对路径数组，destDir 为目标目录相对路径；返回逐项移动结果
+export function move(paths: string[], destDir: string): Promise<MoveResult[]> {
+  return api<MoveResult[]>('/api/files/move', {
+    method: 'POST',
+    body: JSON.stringify({ paths, destDir }),
+  })
+}
+
+// 批量移入回收站：paths 为条目相对路径数组；返回逐项移动结果
+export function trashFiles(paths: string[]): Promise<MoveResult[]> {
+  return api<MoveResult[]>('/api/files/trash', {
+    method: 'POST',
+    body: JSON.stringify({ paths }),
+  })
+}
+
+// 回收站列表：以后端 .trash 目录为根列出被删除条目；
+// path 为相对 .trash 的路径，'' 表示回收站根（此时请求不带 query）。
+// 与 listFiles 同构：返回 Entry 数组，回收站不存在时后端返回 []
+export function listTrash(path: string): Promise<Entry[]> {
+  const query = path === '' ? '' : `?path=${encodeURIComponent(path)}`
+  return api<Entry[]>(`/api/trash${query}`)
+}

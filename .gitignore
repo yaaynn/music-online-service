@@ -9,5 +9,9 @@ data/
 # 编译产物目录
 bin/
 
+# 前端构建产物（由 frontend/npm run build 生成，不入库；保留 index.html 占位页被跟踪）
+web/dist/*
+!web/dist/index.html
+
 # AI 文档目录（设计/计划等，按用户偏好排除版本控制）
 .docs/

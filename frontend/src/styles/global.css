@@ -1,0 +1,663 @@
+/* ===== 设计变量 ===== */
+:root {
+  --color-bg: #f4f6f9;             /* 页面背景 */
+  --color-surface: #ffffff;        /* 面板/卡片背景 */
+  --color-text: #2b2f36;           /* 主文本色 */
+  --color-text-muted: #8a9099;     /* 次要文本色 */
+  --color-primary: #3d6fe0;        /* 主色（按钮/链接） */
+  --color-primary-hover: #3360c4;  /* 主色悬停态 */
+  --color-danger: #d94848;         /* 错误/危险色 */
+  --color-border: #e3e6eb;         /* 边框色 */
+  --sidebar-width: 200px;          /* 侧栏宽度 */
+}
+
+/* ===== 基础重置 ===== */
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+  font-size: 14px;
+  color: var(--color-text);
+  background: var(--color-bg);
+}
+
+button {
+  font: inherit;
+  cursor: pointer;
+}
+
+input {
+  font: inherit;
+}
+
+/* ===== 登录页 ===== */
+.login-page {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.login-card {
+  width: 320px;
+  padding: 32px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+}
+
+.login-title {
+  margin: 0 0 4px;
+  font-size: 20px;
+  text-align: center;
+}
+
+.form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.form-field label {
+  color: var(--color-text-muted);
+}
+
+.form-field input {
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  outline: none;
+}
+
+.form-field input:focus {
+  border-color: var(--color-primary);
+}
+
+.form-error {
+  margin: 0;
+  color: var(--color-danger);
+}
+
+.btn-primary {
+  padding: 9px 0;
+  border: none;
+  border-radius: 6px;
+  background: var(--color-primary);
+  color: #fff;
+}
+
+.btn-primary:hover:enabled {
+  background: var(--color-primary-hover);
+}
+
+.btn-primary:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* ===== 主布局与侧栏 ===== */
+.app-layout {
+  min-height: 100vh;
+  display: flex;
+}
+
+.sidebar {
+  width: var(--sidebar-width);
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  background: #232936;
+  color: #c9cdd8;
+}
+
+.sidebar-brand {
+  padding: 18px 16px;
+  font-size: 16px;
+  font-weight: 600;
+  color: #fff;
+}
+
+.sidebar-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 8px;
+}
+
+.sidebar-link {
+  padding: 9px 12px;
+  border-radius: 6px;
+  color: #c9cdd8;
+  text-decoration: none;
+}
+
+.sidebar-link:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+
+/* 当前路由对应的导航项高亮 */
+.sidebar-link.active {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+
+.sidebar-footer {
+  margin-top: auto;
+  padding: 12px 16px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.sidebar-user {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.btn-logout {
+  padding: 5px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 6px;
+  background: transparent;
+  color: #c9cdd8;
+}
+
+.btn-logout:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+
+.app-main {
+  flex: 1;
+  min-width: 0;
+  padding: 20px;
+  /* 底部为固定播放条预留空间 */
+  padding-bottom: 84px;
+}
+
+/* ===== 回收站页 ===== */
+/* 页面容器：与文件页同宽，复用面包屑与条目表格样式 */
+.trash-page {
+  max-width: 960px;
+}
+
+/* 顶部固定提示："删除即移入回收站，不提供真删除" */
+.trash-hint {
+  margin: 0 0 12px;
+  color: var(--color-text-muted);
+}
+
+/* ===== 认证加载态 ===== */
+.auth-loading {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-text-muted);
+}
+
+/* ===== 目录浏览页 ===== */
+.files-page {
+  max-width: 960px;
+}
+
+/* 面包屑：横向排列，分隔符用 ::before 注入 */
+.breadcrumb {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 0;
+  margin-bottom: 14px;
+}
+
+/* 面包屑相邻项之间插入分隔符 */
+.breadcrumb > * + *::before {
+  content: '/';
+  color: var(--color-text-muted);
+  margin: 0 8px 0 2px;
+}
+
+/* 面包屑根级与中间级：按钮做成链接样式（点击导航到对应目录） */
+.breadcrumb-root,
+.breadcrumb-link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--color-primary);
+}
+
+.breadcrumb-root:hover,
+.breadcrumb-link:hover {
+  text-decoration: underline;
+}
+
+/* 面包屑当前级：不可点的纯文本 */
+.breadcrumb-current {
+  color: var(--color-text-muted);
+}
+
+/* 条目列表表格 */
+.entry-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.entry-table th,
+.entry-table td {
+  padding: 10px 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--color-border);
+}
+
+/* 末行不画分隔线（圆角容器内更整洁） */
+.entry-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.entry-table th {
+  font-weight: 500;
+  color: var(--color-text-muted);
+}
+
+.entry-table tbody tr:hover {
+  background: #f7f9fc;
+}
+
+/* 图标列固定宽度，避免长文件名挤压 */
+.entry-col-icon {
+  width: 72px;
+  white-space: nowrap;
+}
+
+/* 封面缩略图：随图标同行展示 */
+.entry-icon {
+  margin-right: 6px;
+}
+
+.entry-cover {
+  width: 28px;
+  height: 28px;
+  object-fit: cover;
+  border-radius: 4px;
+  vertical-align: middle;
+  margin-right: 6px;
+}
+
+/* 目录名链接：默认无下划线，悬停变色 */
+a.entry-name {
+  color: var(--color-text);
+  text-decoration: none;
+}
+
+a.entry-name:hover {
+  color: var(--color-primary);
+}
+
+/* 次要信息列弱化展示（含回收站"原路径"列） */
+.entry-label,
+.entry-original-path,
+.entry-size,
+.entry-time {
+  color: var(--color-text-muted);
+}
+
+/* 操作列：不换行，按钮/链接做成文字操作样式 */
+.entry-actions {
+  white-space: nowrap;
+}
+
+.entry-action {
+  padding: 0;
+  margin-right: 12px;
+  border: none;
+  background: none;
+  color: var(--color-primary);
+  text-decoration: none;
+}
+
+.entry-action:last-child {
+  margin-right: 0;
+}
+
+.entry-action:hover {
+  text-decoration: underline;
+}
+
+/* 空目录提示 */
+.entry-empty {
+  padding: 40px;
+  text-align: center;
+  color: var(--color-text-muted);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+
+/* 列表错误与加载提示 */
+.files-error {
+  color: var(--color-danger);
+}
+
+.files-loading {
+  color: var(--color-text-muted);
+}
+
+/* ===== 底部播放条 ===== */
+.player-bar {
+  position: fixed;
+  /* 从侧栏右缘开始铺满窗口底部 */
+  left: var(--sidebar-width);
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  background: var(--color-surface);
+  border-top: 1px solid var(--color-border);
+}
+
+/* 封面缩略图与无封面占位 */
+.player-cover,
+.player-cover-placeholder {
+  width: 44px;
+  height: 44px;
+  border-radius: 6px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.player-cover-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--color-bg);
+  font-size: 20px;
+}
+
+/* 标题/歌手：纵向堆叠，超长省略 */
+.player-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 160px;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.player-title,
+.player-artist {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.player-artist {
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+/* 控制按钮区 */
+.player-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.player-btn,
+.player-mode {
+  padding: 4px 6px;
+  border: none;
+  background: none;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.player-btn:hover,
+.player-mode:hover {
+  opacity: 0.7;
+}
+
+/* 进度条占满剩余宽度，音量条固定窄宽 */
+.player-seek {
+  flex: 1;
+  min-width: 0;
+}
+
+.player-volume {
+  width: 80px;
+  flex-shrink: 0;
+}
+
+/* ===== 播放失败提示条（音频/视频通用，置于播放条上方） ===== */
+.player-error {
+  position: fixed;
+  left: var(--sidebar-width);
+  right: 0;
+  bottom: 64px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 16px;
+  background: #fff3f3;
+  border-top: 1px solid var(--color-danger);
+  color: var(--color-danger);
+}
+
+.player-error-download {
+  color: var(--color-primary);
+}
+
+.player-error-dismiss {
+  margin-left: auto;
+  padding: 2px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+}
+
+/* ===== 视频播放模态 ===== */
+.video-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.video-modal {
+  width: min(760px, 92vw);
+  background: var(--color-surface);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.video-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+}
+
+.video-modal-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.video-modal-close {
+  padding: 2px 8px;
+  border: none;
+  background: none;
+  font-size: 16px;
+}
+
+.video-modal-player {
+  display: block;
+  width: 100%;
+  max-height: 70vh;
+  background: #000;
+}
+
+/* 视频播放失败分支：提示文案 + 下载链接 */
+.video-modal-error {
+  padding: 40px 20px;
+  text-align: center;
+  color: var(--color-danger);
+}
+
+.video-modal-error a {
+  color: var(--color-primary);
+}
+
+/* ===== 文件页工具栏（新建文件夹 + 多选批量操作） ===== */
+.files-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.btn-toolbar {
+  padding: 6px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+}
+
+.btn-toolbar:hover {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+/* 批量"删除"用危险色强调（移入回收站属破坏性操作） */
+.btn-toolbar-danger {
+  color: var(--color-danger);
+}
+
+.btn-toolbar-danger:hover {
+  border-color: var(--color-danger);
+  color: var(--color-danger);
+}
+
+/* 批量操作结果提示（成功 n 项 + 失败列表逐条文案） */
+.files-notice {
+  margin: 0 0 12px;
+  color: var(--color-text-muted);
+}
+
+/* 复选框列：固定窄宽 */
+.entry-col-select {
+  width: 36px;
+}
+
+/* ===== 弹窗（新建文件夹/重命名/移动/确认框共用骨架） ===== */
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.dialog {
+  width: min(380px, 92vw);
+  padding: 18px 20px;
+  background: var(--color-surface);
+  border-radius: 10px;
+}
+
+.dialog-title {
+  margin: 0 0 14px;
+  font-size: 16px;
+}
+
+/* 就地错误提示：弹窗内展示后端中文消息、不关闭 */
+.dialog-error {
+  margin: 0 0 10px;
+  color: var(--color-danger);
+}
+
+/* 次要提示（如"目标不存在或非法时后端会报错"） */
+.dialog-hint {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+/* 确认框正文 */
+.dialog-message {
+  margin: 0 0 6px;
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.dialog-btn {
+  padding: 7px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+}
+
+.dialog-btn-primary {
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+  color: #fff;
+}
+
+.dialog-btn-primary:hover:enabled {
+  background: var(--color-primary-hover);
+}
+
+.dialog-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* ===== 上传（工具栏入口 + 状态条） ===== */
+/* 视觉隐藏的文件选择框：由"上传"按钮代为触发；保持 1px 尺寸与 opacity 0
+   而非 display:none，保留可聚焦/可交互（无障碍与测试可触达） */
+.upload-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+}
+
+/* 上传状态条：上传中的"文件名 百分比"提示 */
+.upload-progress {
+  color: var(--color-text-muted);
+}
+
+/* 上传失败提示（后端中文消息就地显示） */
+.upload-error {
+  color: var(--color-danger);
+}
