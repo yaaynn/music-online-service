@@ -1,4 +1,5 @@
-// 目录浏览页测试：条目渲染、URL→请求同步、面包屑导航、特殊字符文件名、空目录与错误分支
+// 目录浏览页测试：条目渲染、URL→请求同步（语义值与原始编码 query）、面包屑导航、
+// 特殊字符文件名（引号/空格/前导点）、空目录与错误分支
 import { describe, expect, it } from 'vitest'
 import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -19,17 +20,20 @@ function renderFilesPage(route: string) {
   )
 }
 
-// 覆盖目录列表接口，并把每次请求携带的 path query 收集进数组（供 URL 同步断言）
-function trackListPaths(): string[] {
+// 覆盖目录列表接口，同时收集每次请求的两组信息（供 URL 同步与编码契约断言）：
+// - paths：searchParams 自动百分号解码后的语义路径值
+// - urls：request.url 序列化出的原始完整 URL，query 保留 percent 编码形态
+function trackListRequests(): { paths: string[]; urls: string[] } {
   const paths: string[] = []
+  const urls: string[] = []
   server.use(
     http.get('*/api/files', ({ request }) => {
-      // searchParams 自动完成百分号解码，断言的是语义上的路径值
       paths.push(new URL(request.url).searchParams.get('path') ?? '')
+      urls.push(request.url)
       return HttpResponse.json([])
     }),
   )
-  return paths
+  return { paths, urls }
 }
 
 describe('目录浏览页', () => {
@@ -58,13 +62,30 @@ describe('目录浏览页', () => {
 
   it('TestUrlSyncDirect', async () => {
     // 直接以深层路径进入：列表请求的 path query 必须等于 URL 通配段 a/b
-    const paths = trackListPaths()
+    const { paths, urls } = trackListRequests()
     renderFilesPage('/files/a/b')
-    await waitFor(() => expect(paths).toEqual(['a/b']))
+    await waitFor(() => {
+      // 语义值断言：解码后的路径等于 a/b
+      expect(paths).toEqual(['a/b'])
+      // 编码契约断言：原始 query 串必须保留 encodeURIComponent('a/b') 的形态 a%2Fb。
+      // 若实现漏掉 encodeURIComponent，'/' 不会在 query 中被编码（URL 解析器不编码子分隔符），
+      // request.url 将出现裸 'path=a/b'，此断言即失败，可钉住编码契约
+      expect(urls[0]).toContain('path=a%2Fb')
+    })
+  })
+
+  it('TestUrlSyncEncodedChars', async () => {
+    // 含中文与空格的路径：原始 query 串必须是 URL 编码形态（空格为 %20、中文为 percent 编码，
+    // 期望值直接由 encodeURIComponent 计算得到），不出现裸中文或裸空格
+    const { urls } = trackListRequests()
+    renderFilesPage('/files/歌 曲')
+    await waitFor(() =>
+      expect(urls[0]).toContain(`path=${encodeURIComponent('歌 曲')}`),
+    )
   })
 
   it('TestBreadcrumbNavigation', async () => {
-    const paths = trackListPaths()
+    const { paths } = trackListRequests()
     renderFilesPage('/files/a/b')
     // 等首次请求完成后，点击面包屑中的 a
     await waitFor(() => expect(paths).toEqual(['a/b']))
@@ -76,7 +97,7 @@ describe('目录浏览页', () => {
   })
 
   it('TestSpecialCharsName', async () => {
-    // 文件名含引号与空格：应原样渲染且页面无异常
+    // 文件名含引号、空格与前导点：应原样渲染且页面无异常
     server.use(
       http.get('*/api/files', () =>
         HttpResponse.json([
@@ -87,10 +108,19 @@ describe('目录浏览页', () => {
             modTime: '2026-01-01T00:00:00Z',
             media: { title: '', artist: '', album: '', hasCover: false },
           },
+          {
+            // 前导点文件名（如 .hidden 类隐藏文件）：同样应原样渲染
+            name: '.开头的文件.mp3',
+            isDir: false,
+            size: 2048,
+            modTime: '2026-01-01T00:00:00Z',
+            media: { title: '', artist: '', album: '', hasCover: false },
+          },
         ])),
     )
     renderFilesPage('/files')
     expect(await screen.findByText('歌 "曲".mp3')).toBeInTheDocument()
+    expect(await screen.findByText('.开头的文件.mp3')).toBeInTheDocument()
   })
 
   it('TestEmptyDir', async () => {
