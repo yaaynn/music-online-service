@@ -1,11 +1,13 @@
 // 目录浏览页测试：条目渲染、URL→请求同步（语义值与原始编码 query）、面包屑导航、
-// 特殊字符文件名（引号/空格/前导点）、空目录与错误分支，以及播放接入（音频入队/视频模态）
+// 特殊字符文件名（引号/空格/前导点）、空目录与错误分支、播放接入（音频入队/视频模态），
+// 以及文件操作（新建文件夹/重命名/多选进回收站/批量移动）的请求契约与 UI 反馈
 import { describe, expect, it } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Route, Routes } from 'react-router-dom'
 import { http, HttpResponse } from 'msw'
 import { streamUrl } from '../api/media'
+import type { Entry } from '../api/files'
 import { FilesPage } from './FilesPage'
 import { PlayerProvider, usePlayer } from '../player/PlayerContext'
 import { renderWithProviders, getTestLocation } from '../test/helpers'
@@ -196,5 +198,156 @@ describe('目录浏览页 · 播放接入', () => {
     // 点击关闭按钮 → 模态卸载，video 元素移除（停止播放）
     await user.click(screen.getByRole('button', { name: '关闭' }))
     expect(document.querySelector('video')).toBeNull()
+  })
+})
+
+describe('目录浏览页 · 文件操作', () => {
+  // 构造普通文件条目（media 置 null，大小 1 字节）
+  function fileEntry(name: string): Entry {
+    return { name, isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z', media: null }
+  }
+
+  // 覆盖目录列表接口为固定条目，同时收集每次请求的 path
+  // （供"操作成功后重新拉列表"断言；文件操作用例不能复用 trackListRequests，因其固定返回 []）
+  function trackEntries(entries: Entry[]): { paths: string[] } {
+    const paths: string[] = []
+    server.use(
+      http.get('*/api/files', ({ request }) => {
+        paths.push(new URL(request.url).searchParams.get('path') ?? '')
+        return HttpResponse.json(entries)
+      }),
+    )
+    return { paths }
+  }
+
+  it('TestNewFolder', async () => {
+    const { paths } = trackEntries([])
+    // 收集 mkdir 请求体（默认 200 成功）
+    const bodies: unknown[] = []
+    server.use(
+      http.post('*/api/files/mkdir', async ({ request }) => {
+        bodies.push(await request.json())
+        return HttpResponse.json({})
+      }),
+    )
+    renderFilesPage('/files/a')
+    await waitFor(() => expect(paths).toEqual(['a']))
+    const user = userEvent.setup()
+    // 点"新建文件夹" → 输入目录名 → 确定
+    await user.click(screen.getByRole('button', { name: '新建文件夹' }))
+    await user.type(screen.getByLabelText('目录名'), '新目录')
+    await user.click(screen.getByRole('button', { name: '确定' }))
+    // 契约断言：当前目录 a 下新建 → body {path:"a/新目录"}
+    await waitFor(() => expect(bodies).toEqual([{ path: 'a/新目录' }]))
+    // 成功后重新拉列表，且对话框关闭
+    await waitFor(() => expect(paths).toEqual(['a', 'a']))
+    expect(screen.queryByLabelText('目录名')).not.toBeInTheDocument()
+  })
+
+  it('TestMkdirConflict', async () => {
+    trackEntries([])
+    // 目录已存在 → 409 中文错误
+    server.use(
+      http.post('*/api/files/mkdir', () =>
+        HttpResponse.json({ error: '目录已存在' }, { status: 409 })),
+    )
+    renderFilesPage('/files/a')
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '新建文件夹' }))
+    await user.type(screen.getByLabelText('目录名'), '新目录')
+    await user.click(screen.getByRole('button', { name: '确定' }))
+    // 错误消息在对话框内就地显示，且对话框不关闭（输入框仍在文档中）
+    expect(await screen.findByText('目录已存在')).toBeInTheDocument()
+    expect(screen.getByLabelText('目录名')).toBeInTheDocument()
+  })
+
+  it('TestRename', async () => {
+    const { paths } = trackEntries([fileEntry('旧.txt')])
+    const bodies: unknown[] = []
+    server.use(
+      http.post('*/api/files/rename', async ({ request }) => {
+        bodies.push(await request.json())
+        return HttpResponse.json({ path: 'a/新 名.txt' })
+      }),
+    )
+    renderFilesPage('/files/a')
+    await screen.findByText('旧.txt')
+    const user = userEvent.setup()
+    // 行内"重命名"按钮（aria-label 带条目名，避免与工具栏/其他行重名）
+    await user.click(screen.getByRole('button', { name: '重命名 旧.txt' }))
+    // 对话框预填原名称，改为含空格的新名称
+    const input = screen.getByLabelText('新名称')
+    expect(input).toHaveValue('旧.txt')
+    await user.clear(input)
+    await user.type(input, '新 名.txt')
+    await user.click(screen.getByRole('button', { name: '确定' }))
+    // 契约断言：body {path:"a/旧.txt",newName:"新 名.txt"}，成功后刷新列表
+    await waitFor(() => expect(bodies).toEqual([{ path: 'a/旧.txt', newName: '新 名.txt' }]))
+    await waitFor(() => expect(paths).toEqual(['a', 'a']))
+  })
+
+  it('TestMultiSelectAndTrash', async () => {
+    const { paths } = trackEntries([fileEntry('f1.txt'), fileEntry('f2.txt')])
+    const bodies: unknown[] = []
+    server.use(
+      http.post('*/api/files/trash', async ({ request }) => {
+        bodies.push(await request.json())
+        return HttpResponse.json([])
+      }),
+    )
+    renderFilesPage('/files/a')
+    await screen.findByText('f1.txt')
+    const user = userEvent.setup()
+    // 勾选 2 项 → 工具栏"删除" → 确认框确认
+    await user.click(screen.getByRole('checkbox', { name: '选择 f1.txt' }))
+    await user.click(screen.getByRole('checkbox', { name: '选择 f2.txt' }))
+    await user.click(screen.getByRole('button', { name: '删除' }))
+    await user.click(screen.getByRole('button', { name: '确定' }))
+    // 契约断言：body {paths:["a/f1.txt","a/f2.txt"]}，成功后刷新列表
+    await waitFor(() => expect(bodies).toEqual([{ paths: ['a/f1.txt', 'a/f2.txt'] }]))
+    await waitFor(() => expect(paths).toEqual(['a', 'a']))
+  })
+
+  it('TestTrashPartialFail', async () => {
+    const { paths } = trackEntries([fileEntry('f1.txt'), fileEntry('f2.txt')])
+    // trash 返回逐项结果：1 项成功、1 项失败
+    server.use(
+      http.post('*/api/files/trash', () =>
+        HttpResponse.json([
+          { src: 'a/f1.txt', ok: true, finalPath: '.trash/a/f1.txt' },
+          { src: 'a/f2.txt', ok: false, error: '系统找不到指定的路径' },
+        ])),
+    )
+    renderFilesPage('/files/a')
+    await screen.findByText('f1.txt')
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('checkbox', { name: '选择 f1.txt' }))
+    await user.click(screen.getByRole('checkbox', { name: '选择 f2.txt' }))
+    await user.click(screen.getByRole('button', { name: '删除' }))
+    await user.click(screen.getByRole('button', { name: '确定' }))
+    // 批量结果汇总提示：成功 n 项 + 失败列表逐条 error 文案
+    expect(await screen.findByText('1 项已移入回收站，1 项失败：系统找不到指定的路径')).toBeInTheDocument()
+    await waitFor(() => expect(paths).toEqual(['a', 'a']))
+  })
+
+  it('TestMoveDialog', async () => {
+    trackEntries([fileEntry('f1.txt')])
+    const bodies: unknown[] = []
+    server.use(
+      http.post('*/api/files/move', async ({ request }) => {
+        bodies.push(await request.json())
+        return HttpResponse.json([])
+      }),
+    )
+    renderFilesPage('/files/a')
+    await screen.findByText('f1.txt')
+    const user = userEvent.setup()
+    // 勾选 1 项 → 工具栏"移动" → 输入目标目录 b → 确定
+    await user.click(screen.getByRole('checkbox', { name: '选择 f1.txt' }))
+    await user.click(screen.getByRole('button', { name: '移动' }))
+    await user.type(screen.getByLabelText('目标目录'), 'b')
+    await user.click(screen.getByRole('button', { name: '确定' }))
+    // 契约断言：body {paths:["a/f1.txt"],destDir:"b"}
+    await waitFor(() => expect(bodies).toEqual([{ paths: ['a/f1.txt'], destDir: 'b' }]))
   })
 })

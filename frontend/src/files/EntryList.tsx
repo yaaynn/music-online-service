@@ -1,4 +1,5 @@
-// 条目列表：以表格展示当前目录内容（图标/封面、名称、标签、大小、修改时间与操作）
+// 条目列表：以表格展示当前目录内容（复选框、图标/封面、名称、标签、大小、修改时间与操作）
+// mode='files' 为常规文件操作（播放/下载/重命名/移动/删除）；mode='trash' 为回收站（显示"恢复"，恢复逻辑由任务 5 接线）
 import { Link } from 'react-router-dom'
 import { downloadUrl } from '../api/files'
 import type { Entry } from '../api/files'
@@ -6,6 +7,9 @@ import { coverUrl, isAudio, isVideo } from '../api/media'
 
 // 播放回调：entry 为被点击的条目，relPath 为其目录相对路径（行为由父组件决定：音频入队/视频模态）
 export type OnPlay = (entry: Entry, relPath: string) => void
+
+// 列表展示模式：files = 普通文件操作；trash = 回收站
+export type ListMode = 'files' | 'trash'
 
 // 条目图标：目录 📁 / 音频 🎵 / 视频 🎬 / 其他 📄（能力判定与播放同源，均取自 api/media）
 function iconOf(entry: Entry): string {
@@ -50,8 +54,30 @@ function relPathOf(currentPath: string, name: string): string {
   return currentPath === '' ? name : `${currentPath}/${name}`
 }
 
-// 操作列：可播放条目渲染"播放"按钮（回调交父组件接线），全部文件渲染下载链接
-function renderActions(entry: Entry, relPath: string, onPlay: OnPlay) {
+// 操作列：trash 模式只显示"恢复"；files 模式按需渲染播放（仅音视频行）、下载（仅文件行）
+// 与重命名/移动/删除（仅在父组件传入对应回调时渲染）；行按钮的 aria-label 带条目名，
+// 避免与工具栏按钮或其他行的同名按钮在无障碍查询时混淆
+function renderActions(entry: Entry, relPath: string, mode: ListMode, handlers: {
+  onPlay: OnPlay
+  onRename?: (relPath: string) => void
+  onMove?: (relPath: string) => void
+  onDelete?: (relPath: string) => void
+  onRestore?: (relPath: string) => void
+}) {
+  const { onPlay, onRename, onMove, onDelete, onRestore } = handlers
+  // 回收站模式：恢复按钮（未传 onRestore 时点击不动作，恢复逻辑属任务 5）
+  if (mode === 'trash') {
+    return (
+      <button
+        type="button"
+        className="entry-action"
+        aria-label={`恢复 ${entry.name}`}
+        onClick={() => onRestore?.(relPath)}
+      >
+        恢复
+      </button>
+    )
+  }
   return (
     <>
       {playable(entry) && (
@@ -59,19 +85,56 @@ function renderActions(entry: Entry, relPath: string, onPlay: OnPlay) {
           播放
         </button>
       )}
-      <a className="entry-action" href={downloadUrl(relPath)} download>
-        下载
-      </a>
+      {!entry.isDir && (
+        <a className="entry-action" href={downloadUrl(relPath)} download>
+          下载
+        </a>
+      )}
+      {onRename && (
+        <button type="button" className="entry-action" aria-label={`重命名 ${entry.name}`} onClick={() => onRename(relPath)}>
+          重命名
+        </button>
+      )}
+      {onMove && (
+        <button type="button" className="entry-action" aria-label={`移动 ${entry.name}`} onClick={() => onMove(relPath)}>
+          移动
+        </button>
+      )}
+      {onDelete && (
+        <button type="button" className="entry-action" aria-label={`删除 ${entry.name}`} onClick={() => onDelete(relPath)}>
+          删除
+        </button>
+      )}
     </>
   )
 }
 
-// 条目列表组件：entries 为当前目录条目；currentPath 用于拼条目相对路径（封面/下载/进入目录）；
-// onPlay 为播放按钮回调（由文件页接线到播放器）
-export function EntryList({ entries, currentPath, onPlay }: {
+// 条目列表组件：entries 为当前目录条目；currentPath 用于拼条目相对路径（封面/下载/进入目录/播放）；
+// onPlay 为播放按钮回调（由文件页接线到播放器）；selected/onToggleSelect 为多选状态与回调
+// （传入 onToggleSelect 才渲染复选框列，勾选状态以相对路径为键由父组件持有）；
+// mode 默认 'files'；置为 'trash' 时操作列只显示"恢复"按钮
+export function EntryList({
+  entries,
+  currentPath,
+  onPlay,
+  mode = 'files',
+  selected,
+  onToggleSelect,
+  onRename,
+  onMove,
+  onDelete,
+  onRestore,
+}: {
   entries: Entry[]
   currentPath: string
   onPlay: OnPlay
+  mode?: ListMode
+  selected?: Set<string>
+  onToggleSelect?: (relPath: string, checked: boolean) => void
+  onRename?: (relPath: string) => void
+  onMove?: (relPath: string) => void
+  onDelete?: (relPath: string) => void
+  onRestore?: (relPath: string) => void
 }) {
   // 空目录提示
   if (entries.length === 0) {
@@ -81,6 +144,8 @@ export function EntryList({ entries, currentPath, onPlay }: {
     <table className="entry-table">
       <thead>
         <tr>
+          {/* 复选框列表头：与表体同步，仅在多选模式渲染 */}
+          {onToggleSelect && <th className="entry-col-select" aria-label="选择"></th>}
           <th className="entry-col-icon" aria-label="类型"></th>
           <th>名称</th>
           <th>标签</th>
@@ -95,6 +160,17 @@ export function EntryList({ entries, currentPath, onPlay }: {
           return (
             // 音频行附带 data-path，便于播放器相关测试定位
             <tr key={entry.name} data-path={isAudio(entry.name) ? relPath : undefined}>
+              {/* 复选框列：勾选状态由父组件持有（以相对路径为键），此处只上报变更 */}
+              {onToggleSelect && (
+                <td className="entry-col-select">
+                  <input
+                    type="checkbox"
+                    aria-label={`选择 ${entry.name}`}
+                    checked={selected?.has(relPath) ?? false}
+                    onChange={(e) => onToggleSelect(relPath, e.target.checked)}
+                  />
+                </td>
+              )}
               <td className="entry-col-icon">
                 <span className="entry-icon" aria-hidden="true">{iconOf(entry)}</span>
                 {/* 有内嵌封面才渲染缩略图；封面地址统一取自 api/media；加载失败时直接隐藏 */}
@@ -124,7 +200,9 @@ export function EntryList({ entries, currentPath, onPlay }: {
               {/* 目录大小无意义，显示占位符 */}
               <td className="entry-size">{entry.isDir ? '—' : formatSize(entry.size)}</td>
               <td className="entry-time">{formatTime(entry.modTime)}</td>
-              <td className="entry-actions">{entry.isDir ? '—' : renderActions(entry, relPath, onPlay)}</td>
+              <td className="entry-actions">
+                {renderActions(entry, relPath, mode, { onPlay, onRename, onMove, onDelete, onRestore })}
+              </td>
             </tr>
           )
         })}

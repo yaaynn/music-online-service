@@ -525,3 +525,114 @@ a.entry-name:hover {
 .video-modal-error a {
   color: var(--color-primary);
 }
+
+/* ===== 文件页工具栏（新建文件夹 + 多选批量操作） ===== */
+.files-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.btn-toolbar {
+  padding: 6px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+}
+
+.btn-toolbar:hover {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+/* 批量"删除"用危险色强调（移入回收站属破坏性操作） */
+.btn-toolbar-danger {
+  color: var(--color-danger);
+}
+
+.btn-toolbar-danger:hover {
+  border-color: var(--color-danger);
+  color: var(--color-danger);
+}
+
+/* 批量操作结果提示（成功 n 项 + 失败列表逐条文案） */
+.files-notice {
+  margin: 0 0 12px;
+  color: var(--color-text-muted);
+}
+
+/* 复选框列：固定窄宽 */
+.entry-col-select {
+  width: 36px;
+}
+
+/* ===== 弹窗（新建文件夹/重命名/移动/确认框共用骨架） ===== */
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.dialog {
+  width: min(380px, 92vw);
+  padding: 18px 20px;
+  background: var(--color-surface);
+  border-radius: 10px;
+}
+
+.dialog-title {
+  margin: 0 0 14px;
+  font-size: 16px;
+}
+
+/* 就地错误提示：弹窗内展示后端中文消息、不关闭 */
+.dialog-error {
+  margin: 0 0 10px;
+  color: var(--color-danger);
+}
+
+/* 次要提示（如"目标不存在或非法时后端会报错"） */
+.dialog-hint {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+/* 确认框正文 */
+.dialog-message {
+  margin: 0 0 6px;
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.dialog-btn {
+  padding: 7px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+}
+
+.dialog-btn-primary {
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+  color: #fff;
+}
+
+.dialog-btn-primary:hover:enabled {
+  background: var(--color-primary-hover);
+}
+
+.dialog-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}

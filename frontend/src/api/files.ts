@@ -38,3 +38,32 @@ export function listFiles(path: string): Promise<Entry[]> {
 export function downloadUrl(path: string): string {
   return `/api/files/download?path=${encodeURIComponent(path)}`
 }
+
+// 新建目录：path 为新目录的完整相对路径（含新目录名）；目录已存在时后端返回 409
+export function mkdir(path: string): Promise<void> {
+  return api<void>('/api/files/mkdir', { method: 'POST', body: JSON.stringify({ path }) })
+}
+
+// 重命名：path 为原条目的相对路径，newName 为新名称（仅名称、不含路径）；成功返回新相对路径
+export function rename(path: string, newName: string): Promise<{ path: string }> {
+  return api<{ path: string }>('/api/files/rename', {
+    method: 'POST',
+    body: JSON.stringify({ path, newName }),
+  })
+}
+
+// 批量移动：paths 为条目相对路径数组，destDir 为目标目录相对路径；返回逐项移动结果
+export function move(paths: string[], destDir: string): Promise<MoveResult[]> {
+  return api<MoveResult[]>('/api/files/move', {
+    method: 'POST',
+    body: JSON.stringify({ paths, destDir }),
+  })
+}
+
+// 批量移入回收站：paths 为条目相对路径数组；返回逐项移动结果
+export function trashFiles(paths: string[]): Promise<MoveResult[]> {
+  return api<MoveResult[]>('/api/files/trash', {
+    method: 'POST',
+    body: JSON.stringify({ paths }),
+  })
+}
