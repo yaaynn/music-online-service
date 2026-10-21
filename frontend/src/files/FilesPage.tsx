@@ -1,8 +1,13 @@
-// 目录浏览页：面包屑导航 + 条目列表；URL（/files/<相对路径>）与目录状态保持同步
+// 目录浏览页：面包屑导航 + 条目列表；URL（/files/<相对路径>）与目录状态保持同步；
+// 点击条目"播放"接入播放器：音频把同目录全部音频按目录顺序入队，视频打开视频模态
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { listFiles } from '../api/files'
 import type { Entry } from '../api/files'
+import { isAudio, isVideo } from '../api/media'
+import { usePlayer } from '../player/PlayerContext'
+import type { Track } from '../player/PlayerContext'
+import { VideoModal } from '../player/VideoModal'
 import { EntryList } from './EntryList'
 
 // 把路由通配段规整为目录相对路径：去掉首尾斜杠，根目录为 ''
@@ -10,14 +15,26 @@ function normalizePath(wild: string | undefined): string {
   return (wild ?? '').replace(/^\/+|\/+$/g, '')
 }
 
+// 把条目转换为播放队列曲目：拼上当前目录前缀得到相对路径
+function toTrack(currentPath: string, entry: Entry): Track {
+  return {
+    path: currentPath === '' ? entry.name : `${currentPath}/${entry.name}`,
+    name: entry.name,
+    media: entry.media,
+  }
+}
+
 // 目录浏览页组件
 export function FilesPage() {
   // 通配段参数（react-router 中参数名为 '*'），如 /files/a/b → 'a/b'
   const params = useParams()
   const navigate = useNavigate()
+  const { play } = usePlayer()
   // 当前目录条目列表（null 表示加载中）与错误消息
   const [entries, setEntries] = useState<Entry[] | null>(null)
   const [error, setError] = useState('')
+  // 正在播放的视频曲目（null 表示模态关闭）
+  const [videoTrack, setVideoTrack] = useState<Track | null>(null)
   // URL 通配段 → 目录相对路径
   const path = normalizePath(params['*'])
 
@@ -43,6 +60,23 @@ export function FilesPage() {
   // 点击面包屑项导航到对应目录（'' 表示根目录）
   const goTo = (target: string) => {
     navigate(target === '' ? '/files' : `/files/${target}`)
+  }
+
+  // 播放按钮接线：视频打开模态；音频把同目录全部音频按目录顺序入队并从被点击曲目开始
+  const handlePlay = (entry: Entry, relPath: string) => {
+    if (entries === null) return
+    if (isVideo(entry.name)) {
+      setVideoTrack(toTrack(path, entry))
+      return
+    }
+    // 仅收音频进队列，保持目录顺序；起始下标即被点击曲目在音频子序列中的位置
+    const tracks = entries
+      .filter((e) => !e.isDir && isAudio(e.name))
+      .map((e) => toTrack(path, e))
+    const start = tracks.findIndex((t) => t.path === relPath)
+    if (start !== -1) {
+      play(tracks, start)
+    }
   }
 
   // 面包屑分段：根"文件" + 逐级目录
@@ -77,7 +111,9 @@ export function FilesPage() {
       {/* 加载分支：请求未返回且无错误时提示 */}
       {error === '' && entries === null && <p className="files-loading">加载中…</p>}
       {/* 列表分支：条目就绪后渲染（空数组时由 EntryList 显示"空目录"） */}
-      {entries !== null && <EntryList entries={entries} currentPath={path} />}
+      {entries !== null && <EntryList entries={entries} currentPath={path} onPlay={handlePlay} />}
+      {/* 视频模态：关闭即卸载（video 元素移除、播放停止） */}
+      {videoTrack !== null && <VideoModal track={videoTrack} onClose={() => setVideoTrack(null)} />}
     </div>
   )
 }

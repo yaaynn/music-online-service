@@ -1,23 +1,36 @@
 // 目录浏览页测试：条目渲染、URL→请求同步（语义值与原始编码 query）、面包屑导航、
-// 特殊字符文件名（引号/空格/前导点）、空目录与错误分支
+// 特殊字符文件名（引号/空格/前导点）、空目录与错误分支，以及播放接入（音频入队/视频模态）
 import { describe, expect, it } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Route, Routes } from 'react-router-dom'
 import { http, HttpResponse } from 'msw'
+import { streamUrl } from '../api/media'
 import { FilesPage } from './FilesPage'
+import { PlayerProvider, usePlayer } from '../player/PlayerContext'
 import { renderWithProviders, getTestLocation } from '../test/helpers'
 import { server } from '../test/msw-handlers'
 
-// 在指定 /files 子路径下以已登录状态渲染文件页
+// 在指定 /files 子路径下以已登录状态渲染文件页（含播放器 Provider，模拟 AppLayout 挂载层级）
 // （MemoryRouter 内挂通配路由，让 useParams 能解析出目录相对路径）
-function renderFilesPage(route: string) {
+function renderFilesPage(route: string, probe = false) {
   return renderWithProviders(
-    <Routes>
-      <Route path="/files/*" element={<FilesPage />} />
-    </Routes>,
+    <PlayerProvider>
+      {/* 播放接入用例的探针：观察播放队列内容 */}
+      {probe && <ProbePlayer />}
+      <Routes>
+        <Route path="/files/*" element={<FilesPage />} />
+      </Routes>
+    </PlayerProvider>,
     { route, user: 'alice' },
   )
+}
+
+// 播放器探针：把最新上下文值写入外部变量（与 helpers.tsx 的 LocationProbe 同一模式）
+let latestPlayer: ReturnType<typeof usePlayer> | null = null
+function ProbePlayer() {
+  latestPlayer = usePlayer()
+  return null
 }
 
 // 覆盖目录列表接口，同时收集每次请求的两组信息（供 URL 同步与编码契约断言）：
@@ -137,5 +150,51 @@ describe('目录浏览页', () => {
     )
     renderFilesPage('/files')
     expect(await screen.findByText('读取目录失败')).toBeInTheDocument()
+  })
+})
+
+describe('目录浏览页 · 播放接入', () => {
+  it('TestClickAudioPlays', async () => {
+    // 目录内有：音频、无关文件（txt）、另一音频 —— 播放应把全部音频按目录顺序入队（排除 txt）
+    server.use(
+      http.get('*/api/files', () =>
+        HttpResponse.json([
+          { name: 'a.mp3', isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z',
+            media: { title: 'A', artist: '', album: '', hasCover: false } },
+          { name: 'note.txt', isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z', media: null },
+          { name: 'b.flac', isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z', media: null },
+        ])),
+    )
+    renderFilesPage('/files', true)
+    const user = userEvent.setup()
+    // 点击 a.mp3 行的播放按钮（行经文件名文本定位）
+    const row = (await screen.findByText('a.mp3')).closest('tr')!
+    await user.click(within(row).getByRole('button', { name: '播放' }))
+    // 探针观察：队列长度为 2（仅音频）、目录顺序、起始项为 a.mp3
+    await waitFor(() => expect(latestPlayer!.queue).toHaveLength(2))
+    expect(latestPlayer!.queue[0].path).toBe('a.mp3')
+    expect(latestPlayer!.queue[1].path).toBe('b.flac')
+    expect(latestPlayer!.current?.path).toBe('a.mp3')
+  })
+
+  it('TestClickVideoOpensModal', async () => {
+    server.use(
+      http.get('*/api/files', () =>
+        HttpResponse.json([
+          { name: 'b.mp4', isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z', media: null },
+        ])),
+    )
+    renderFilesPage('/files')
+    const user = userEvent.setup()
+    // 点击视频行的播放按钮 → 打开视频模态
+    const row = (await screen.findByText('b.mp4')).closest('tr')!
+    await user.click(within(row).getByRole('button', { name: '播放' }))
+    // 出现 <video> 元素且源为该视频的流地址
+    const video = document.querySelector('video')
+    expect(video).not.toBeNull()
+    expect(video!.getAttribute('src')).toBe(streamUrl('b.mp4'))
+    // 点击关闭按钮 → 模态卸载，video 元素移除（停止播放）
+    await user.click(screen.getByRole('button', { name: '关闭' }))
+    expect(document.querySelector('video')).toBeNull()
   })
 })

@@ -2,30 +2,22 @@
 import { Link } from 'react-router-dom'
 import { downloadUrl } from '../api/files'
 import type { Entry } from '../api/files'
+import { coverUrl, isAudio, isVideo } from '../api/media'
 
-// 音频扩展名集合：决定图标与标签列的展示
-const AUDIO_EXTS = ['mp3', 'flac', 'wav', 'm4a', 'ogg', 'aac', 'ape']
-// 视频扩展名集合
-const VIDEO_EXTS = ['mp4', 'mkv', 'avi', 'mov', 'webm']
+// 播放回调：entry 为被点击的条目，relPath 为其目录相对路径（行为由父组件决定：音频入队/视频模态）
+export type OnPlay = (entry: Entry, relPath: string) => void
 
-// 取文件扩展名（不含点、统一小写；无扩展名返回空串）
-function extOf(name: string): string {
-  const dot = name.lastIndexOf('.')
-  return dot === -1 ? '' : name.slice(dot + 1).toLowerCase()
-}
-
-// 是否音频文件（目录不算）
-function isAudio(entry: Entry): boolean {
-  return !entry.isDir && AUDIO_EXTS.includes(extOf(entry.name))
-}
-
-// 条目图标：目录 📁 / 音频 🎵 / 视频 🎬 / 其他 📄
+// 条目图标：目录 📁 / 音频 🎵 / 视频 🎬 / 其他 📄（能力判定与播放同源，均取自 api/media）
 function iconOf(entry: Entry): string {
   if (entry.isDir) return '📁'
-  const ext = extOf(entry.name)
-  if (AUDIO_EXTS.includes(ext)) return '🎵'
-  if (VIDEO_EXTS.includes(ext)) return '🎬'
+  if (isAudio(entry.name)) return '🎵'
+  if (isVideo(entry.name)) return '🎬'
   return '📄'
+}
+
+// 是否可在线播放（音频或视频）：决定操作列是否渲染"播放"按钮
+function playable(entry: Entry): boolean {
+  return isAudio(entry.name) || isVideo(entry.name)
 }
 
 // 标签信息文本：标题 - 歌手 · 专辑（缺失部分跳过）；无标签或非音频显示 "—"
@@ -58,16 +50,15 @@ function relPathOf(currentPath: string, name: string): string {
   return currentPath === '' ? name : `${currentPath}/${name}`
 }
 
-// 封面缩略图地址（仅 hasCover 的音频会用到）
-function coverUrlOf(relPath: string): string {
-  return `/api/media/cover?path=${encodeURIComponent(relPath)}`
-}
-
-// 操作列：播放（具体行为由任务 3 播放器接入）与下载链接；后续任务在此追加更多操作
-function renderActions(relPath: string) {
+// 操作列：可播放条目渲染"播放"按钮（回调交父组件接线），全部文件渲染下载链接
+function renderActions(entry: Entry, relPath: string, onPlay: OnPlay) {
   return (
     <>
-      <button type="button" className="entry-action">播放</button>
+      {playable(entry) && (
+        <button type="button" className="entry-action" onClick={() => onPlay(entry, relPath)}>
+          播放
+        </button>
+      )}
       <a className="entry-action" href={downloadUrl(relPath)} download>
         下载
       </a>
@@ -75,8 +66,13 @@ function renderActions(relPath: string) {
   )
 }
 
-// 条目列表组件：entries 为当前目录条目；currentPath 用于拼条目相对路径（封面/下载/进入目录）
-export function EntryList({ entries, currentPath }: { entries: Entry[]; currentPath: string }) {
+// 条目列表组件：entries 为当前目录条目；currentPath 用于拼条目相对路径（封面/下载/进入目录）；
+// onPlay 为播放按钮回调（由文件页接线到播放器）
+export function EntryList({ entries, currentPath, onPlay }: {
+  entries: Entry[]
+  currentPath: string
+  onPlay: OnPlay
+}) {
   // 空目录提示
   if (entries.length === 0) {
     return <p className="entry-empty">空目录</p>
@@ -97,15 +93,15 @@ export function EntryList({ entries, currentPath }: { entries: Entry[]; currentP
         {entries.map((entry) => {
           const relPath = relPathOf(currentPath, entry.name)
           return (
-            // 音频行附带 data-path，便于后续播放器相关测试定位
-            <tr key={entry.name} data-path={isAudio(entry) ? relPath : undefined}>
+            // 音频行附带 data-path，便于播放器相关测试定位
+            <tr key={entry.name} data-path={isAudio(entry.name) ? relPath : undefined}>
               <td className="entry-col-icon">
                 <span className="entry-icon" aria-hidden="true">{iconOf(entry)}</span>
-                {/* 有内嵌封面才渲染缩略图；加载失败时直接隐藏 */}
+                {/* 有内嵌封面才渲染缩略图；封面地址统一取自 api/media；加载失败时直接隐藏 */}
                 {entry.media?.hasCover && (
                   <img
                     className="entry-cover"
-                    src={coverUrlOf(relPath)}
+                    src={coverUrl(relPath)}
                     alt=""
                     onError={(e) => { e.currentTarget.style.display = 'none' }}
                   />
@@ -128,7 +124,7 @@ export function EntryList({ entries, currentPath }: { entries: Entry[]; currentP
               {/* 目录大小无意义，显示占位符 */}
               <td className="entry-size">{entry.isDir ? '—' : formatSize(entry.size)}</td>
               <td className="entry-time">{formatTime(entry.modTime)}</td>
-              <td className="entry-actions">{entry.isDir ? '—' : renderActions(relPath)}</td>
+              <td className="entry-actions">{entry.isDir ? '—' : renderActions(entry, relPath, onPlay)}</td>
             </tr>
           )
         })}
