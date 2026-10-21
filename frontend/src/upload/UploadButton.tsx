@@ -54,8 +54,10 @@ export function UploadButton({ currentPath, onUploaded }: {
       })
       return true
     } catch (e) {
-      // 非冲突失败（网络/后端错误）：记入失败列表并继续后续文件，不中止整批
-      if (!(e instanceof UploadSessionError)) {
+      // 非 409 失败（网络/401/404/500 等）：init 之后的错误都被包成 UploadSessionError，
+      // 因此必须再按 status 判定，只有 409 才进入改名冲突流程；
+      // 其余记入失败列表并继续后续文件，不中止整批
+      if (!(e instanceof UploadSessionError) || e.status !== 409) {
         setError(errorMessage(e))
         failures.push(file.name)
         return true

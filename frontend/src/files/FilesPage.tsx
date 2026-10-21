@@ -11,7 +11,7 @@ import { isAudio, isVideo } from '../api/media'
 import { usePlayer } from '../player/PlayerContext'
 import type { Track } from '../player/PlayerContext'
 import { VideoModal } from '../player/VideoModal'
-import { EntryList } from './EntryList'
+import { EntryList, encodePathSegments } from './EntryList'
 import { MkdirDialog, RenameDialog, MoveDialog, ConfirmDialog, summarizeMoveResults } from './Dialogs'
 import { UploadButton } from '../upload/UploadButton'
 
@@ -84,9 +84,10 @@ export function FilesPage() {
     setNotice('')
   }, [path])
 
-  // 点击面包屑项导航到对应目录（'' 表示根目录）
+  // 点击面包屑项导航到对应目录（'' 表示根目录）；
+  // path 段逐段编码，目录名含 # ? % 时不会被解析成 hash/query（API 仍用未编码的 path 状态）
   const goTo = (target: string) => {
-    navigate(target === '' ? '/files' : `/files/${target}`)
+    navigate(target === '' ? '/files' : `/files/${encodePathSegments(target)}`)
   }
 
   // 播放按钮接线：视频打开模态；音频把同目录全部音频按目录顺序入队并从被点击曲目开始

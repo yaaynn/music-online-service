@@ -6,6 +6,7 @@ import { useState } from 'react'
 import type { ReactNode } from 'react'
 import { mkdir, rename, move } from '../api/files'
 import type { MoveResult } from '../api/files'
+import { errorMessage } from '../api/client'
 
 // 弹窗骨架：所有文件操作对话框共用。
 // title 标题；children 表单体；error 就地错误提示（后端中文消息）；busy 提交中（禁用按钮防重复提交）；
@@ -64,8 +65,8 @@ export function MkdirDialog({ currentPath, onClose, onDone }: {
       onDone()
       onClose()
     } catch (e) {
-      // 接口错误就地显示（后端中文消息），弹窗保持打开
-      setError(e instanceof Error ? e.message : '新建失败')
+      // 接口错误就地显示（ApiError 用后端中文消息，断网等统一中文兜底），弹窗保持打开
+      setError(errorMessage(e))
       setBusy(false)
     }
   }
@@ -101,7 +102,8 @@ export function RenameDialog({ relPath, onClose, onDone }: {
       onDone()
       onClose()
     } catch (e) {
-      setError(e instanceof Error ? e.message : '重命名失败')
+      // 统一中文兜底，避免断网时展示英文原生错误
+      setError(errorMessage(e))
       setBusy(false)
     }
   }
@@ -135,7 +137,8 @@ export function MoveDialog({ paths, onClose, onDone }: {
       onDone(results)
       onClose()
     } catch (e) {
-      setError(e instanceof Error ? e.message : '移动失败')
+      // 统一中文兜底，避免断网时展示英文原生错误
+      setError(errorMessage(e))
       setBusy(false)
     }
   }
@@ -171,7 +174,8 @@ export function ConfirmDialog({ title, message, onClose, onConfirm }: {
       await onConfirm()
       onClose()
     } catch (e) {
-      setError(e instanceof Error ? e.message : '操作失败')
+      // 统一中文兜底，避免断网时展示英文原生错误
+      setError(errorMessage(e))
       setBusy(false)
     }
   }

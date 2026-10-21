@@ -62,9 +62,9 @@ function baseOf(mode: ListMode): string {
   return mode === 'trash' ? '/trash' : '/files'
 }
 
-// 把相对路径逐段 percent 编码，仅用于路由 path 段：
+// 把相对路径逐段 percent 编码，仅用于路由 path 段（列表链接与面包屑跳转共用）：
 // 目录名含 # ? % 时避免被解析成 hash/query；API 的 relPath（data-path/下载 query）保持原值
-function encodePathSegments(path: string): string {
+export function encodePathSegments(path: string): string {
   return path.split('/').map(encodeURIComponent).join('/')
 }
 

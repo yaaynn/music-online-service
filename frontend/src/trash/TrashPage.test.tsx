@@ -108,6 +108,16 @@ describe('回收站页', () => {
     expect(await screen.findByText('目标目录不存在')).toBeInTheDocument()
   })
 
+  it('TestBreadcrumbEncodesSpecialChars', async () => {
+    // 面包屑跳转按 path 段编码：目录名含 # 时 URL 应为编码形态，请求 path 为原始名称
+    const { paths } = trackTrashList([])
+    renderTrashPage(`/trash/${encodeURIComponent('a#b')}/c`)
+    await waitFor(() => expect(paths).toEqual(['a#b/c']))
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'a#b' }))
+    await waitFor(() => expect(paths).toEqual(['a#b/c', 'a#b']))
+  })
+
   it('TestTrashEmpty', async () => {
     // 默认 handler 即返回 []：页面应显示"回收站是空的"
     renderTrashPage('/trash')

@@ -8,7 +8,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { listTrash, move } from '../api/files'
 import type { Entry } from '../api/files'
 import { errorMessage } from '../api/client'
-import { EntryList } from '../files/EntryList'
+import { EntryList, encodePathSegments } from '../files/EntryList'
 
 // 把路由通配段规整为回收站相对路径：去掉首尾斜杠，回收站根为 ''
 function normalizePath(wild: string | undefined): string {
@@ -72,9 +72,10 @@ export function TrashPage() {
       })
   }
 
-  // 点击面包屑项导航到对应回收站子目录（'' 表示回收站根）
+  // 点击面包屑项导航到对应回收站子目录（'' 表示回收站根）；
+  // path 段逐段编码，目录名含 # ? % 时不会被解析成 hash/query（API 仍用未编码的 path 状态）
   const goTo = (target: string) => {
-    navigate(target === '' ? '/trash' : `/trash/${target}`)
+    navigate(target === '' ? '/trash' : `/trash/${encodePathSegments(target)}`)
   }
 
   // 面包屑分段：根"回收站" + 逐级目录

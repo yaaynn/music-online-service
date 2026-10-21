@@ -167,6 +167,21 @@ describe('目录浏览页', () => {
     }
   })
 
+  it('TestBreadcrumbEncodesSpecialChars', async () => {
+    // 面包屑跳转同样必须按 URL path 段编码：目录名含 # 时否则会被解析成 hash 而无法进入
+    const { paths, urls } = trackListRequests()
+    renderFilesPage(`/files/${encodeURIComponent('a#b')}/c`)
+    await waitFor(() => expect(paths).toEqual(['a#b/c']))
+    const user = userEvent.setup()
+    // 点击面包屑中的 a#b（进入上级目录）
+    await user.click(screen.getByRole('button', { name: 'a#b' }))
+    // URL 为编码形态（# 被编码为 %23）
+    await waitFor(() => expect(getTestLocation()).toBe(`/files/${encodeURIComponent('a#b')}`))
+    // API path 保持原始语义值，query 中为编码形态
+    await waitFor(() => expect(paths).toEqual(['a#b/c', 'a#b']))
+    expect(urls[1]).toContain(`path=${encodeURIComponent('a#b')}`)
+  })
+
   it('TestDirLinkEncodesSpecialChars', async () => {
     // 目录名含 # ? %：路由 path 段必须编码，避免被解析成 hash/query；
     // 点击后列表请求的 path 语义值应还原为原始目录名
@@ -326,6 +341,25 @@ describe('目录浏览页 · 文件操作', () => {
     // 错误消息在对话框内就地显示，且对话框不关闭（输入框仍在文档中）
     expect(await screen.findByText('目录已存在')).toBeInTheDocument()
     expect(screen.getByLabelText('目录名')).toBeInTheDocument()
+  })
+
+  it('TestDialogNetworkErrorShowsChinese', async () => {
+    // 对话框内的接口失败同样走统一中文兜底：断网时不得显示英文 "Failed to fetch"
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new TypeError('Failed to fetch'))
+    try {
+      renderFilesPage('/files')
+      const user = userEvent.setup()
+      await user.click(screen.getByRole('button', { name: '新建文件夹' }))
+      await user.type(screen.getByLabelText('目录名'), 'x')
+      await user.click(screen.getByRole('button', { name: '确定' }))
+      // 错误在对话框内就地显示，且为中文网络提示
+      const dialog = screen.getByRole('dialog')
+      expect(await within(dialog).findByText('网络异常，请稍后重试')).toBeInTheDocument()
+      expect(within(dialog).queryByText('Failed to fetch')).not.toBeInTheDocument()
+    } finally {
+      fetchSpy.mockRestore()
+    }
   })
 
   it('TestRename', async () => {

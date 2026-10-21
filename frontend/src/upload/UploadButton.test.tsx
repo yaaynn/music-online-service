@@ -174,6 +174,48 @@ describe('上传按钮', () => {
     expect(await screen.findByText('1 个文件上传失败：f1.bin')).toBeInTheDocument()
   })
 
+  it('TestChunkFailureNotConflictAndContinues', async () => {
+    // 分片写入 500（非 409）不得误判为"文件已存在"：应就地报错并继续处理下一个文件
+    const inits: string[] = []
+    const completes: string[] = []
+    server.use(
+      http.post('*/api/upload/init', async ({ request }) => {
+        const body = await request.json() as { filename: string }
+        inits.push(body.filename)
+        return HttpResponse.json({ uploadId: body.filename })
+      }),
+      http.post('*/api/upload/chunk', ({ request }) => {
+        const uploadId = new URL(request.url).searchParams.get('uploadId')
+        // 第一个文件的分片写入失败；第二个文件正常写入
+        return uploadId === 'f1.bin'
+          ? HttpResponse.json({ error: '写入分片失败' }, { status: 500 })
+          : HttpResponse.json({})
+      }),
+      http.post('*/api/upload/complete', async ({ request }) => {
+        const body = await request.json() as { filename: string }
+        completes.push(body.filename)
+        return HttpResponse.json({ path: `a/${body.filename}` })
+      }),
+    )
+    renderWithProviders(
+      <UploadButton currentPath="a" onUploaded={() => {}} />,
+      { user: 'alice' },
+    )
+    const user = userEvent.setup()
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    await user.upload(input, [
+      new File([new Uint8Array(10)], 'f1.bin'),
+      new File([new Uint8Array(10)], 'f2.bin'),
+    ])
+    // 队列继续：第二个文件仍发起 init 并完成落位
+    await waitFor(() => expect(inits).toEqual(['f1.bin', 'f2.bin']))
+    expect(completes).toEqual(['f2.bin'])
+    // 不得弹出冲突对话框（500 不是 409）
+    expect(screen.queryByRole('dialog', { name: '文件已存在' })).not.toBeInTheDocument()
+    // 失败就地以中文汇总提示
+    expect(await screen.findByText('1 个文件上传失败：f1.bin')).toBeInTheDocument()
+  })
+
   it('TestDownloadUnauthorizedNoNavigation', async () => {
     // 会话失效：点击下载先经 ensureAuthorized 的 me 请求，401 广播后不得发起下载导航
     renderWithProviders(
