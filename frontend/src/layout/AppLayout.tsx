@@ -1,9 +1,45 @@
-// 主布局：左侧导航栏（品牌、文件/回收站入口、当前用户与登出）+ 右侧内容区 + 底部播放条；
-// 播放器 Provider 包住整个布局，让文件页与底栏共享同一播放器实例
+// 主布局：左侧导航栏（品牌、文件/回收站/正在播放入口、当前用户与登出）+ 右侧内容区 + 底部播放条；
+// 播放器 Provider 包住整个布局，让各页面与底栏共享同一播放器实例
 import { NavLink, Outlet } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
-import { PlayerProvider } from '../player/PlayerContext'
+import { PlayerProvider, usePlayer } from '../player/PlayerContext'
 import { PlayerBar } from '../player/PlayerBar'
+
+// 侧栏入参：用户与登出动作由 AppLayout 传入，避免侧栏直接依赖认证上下文
+interface SidebarProps {
+  user: string | null
+  logout: () => Promise<void>
+}
+
+// 侧栏子组件：必须在 PlayerProvider 内部渲染，才能读取当前曲目做导航指示
+function Sidebar({ user, logout }: SidebarProps) {
+  // 当前曲目：仅用于「正在播放」入口内的曲名提示，无曲目时不做指示
+  const { current } = usePlayer()
+  return (
+    <aside className="sidebar">
+      <div className="sidebar-brand">家庭云音乐</div>
+      <nav className="sidebar-nav">
+        {/* NavLink 自动为当前路径对应的导航项附加 active 类 */}
+        <NavLink to="/files" className="sidebar-link">文件</NavLink>
+        <NavLink to="/trash" className="sidebar-link">回收站</NavLink>
+        {/* 全屏播放页入口：有当前曲目时在链接内追加曲名指示 */}
+        <NavLink to="/playing" className="sidebar-link">
+          正在播放
+          {current !== null && (
+            <span className="sidebar-now-title">{current.media?.title || current.name}</span>
+          )}
+        </NavLink>
+      </nav>
+      <div className="sidebar-footer">
+        {user !== null && <span className="sidebar-user">{user}</span>}
+        {/* 登出后 user 变为 null，外层 RequireAuth 会自动跳转登录页 */}
+        <button type="button" className="btn-logout" onClick={() => { void logout() }}>
+          登出
+        </button>
+      </div>
+    </aside>
+  )
+}
 
 export function AppLayout() {
   const { user, logout } = useAuth()
@@ -11,23 +47,10 @@ export function AppLayout() {
     // 播放器 Provider：向布局内所有页面与底栏提供播放状态与动作
     <PlayerProvider>
       <div className="app-layout">
-        <aside className="sidebar">
-          <div className="sidebar-brand">家庭云音乐</div>
-          <nav className="sidebar-nav">
-            {/* NavLink 自动为当前路径对应的导航项附加 active 类 */}
-            <NavLink to="/files" className="sidebar-link">文件</NavLink>
-            <NavLink to="/trash" className="sidebar-link">回收站</NavLink>
-          </nav>
-          <div className="sidebar-footer">
-            {user !== null && <span className="sidebar-user">{user}</span>}
-            {/* 登出后 user 变为 null，外层 RequireAuth 会自动跳转登录页 */}
-            <button type="button" className="btn-logout" onClick={() => { void logout() }}>
-              登出
-            </button>
-          </div>
-        </aside>
+        {/* 侧栏放在 Provider 内部：其内部的 usePlayer 才能读到当前曲目 */}
+        <Sidebar user={user} logout={logout} />
         <main className="app-main">
-          {/* 子路由内容区（文件页/回收站页） */}
+          {/* 子路由内容区（文件页/回收站页/全屏播放页） */}
           <Outlet />
         </main>
         {/* 底部播放条：无播放内容时内部自行不渲染 */}

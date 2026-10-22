@@ -1,10 +1,11 @@
-// 应用路由骨架：登录页 + 受保护的主布局（文件页/回收站页）
+// 应用路由骨架：登录页 + 受保护的主布局（文件页/回收站页/全屏播放页）
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { AuthProvider, RequireAuth } from './auth/AuthContext'
 import { LoginPage } from './auth/LoginPage'
 import { AppLayout } from './layout/AppLayout'
 import { FilesPage } from './files/FilesPage'
 import { TrashPage } from './trash/TrashPage'
+import { PlayingPage } from './player/PlayingPage'
 
 export default function App() {
   return (
@@ -19,6 +20,8 @@ export default function App() {
           <Route path="/files/*" element={<FilesPage />} />
           {/* 回收站页：被删条目列表与恢复，路径保持 /trash/* 通配 */}
           <Route path="/trash/*" element={<TrashPage />} />
+          {/* 全屏播放页：展示当前曲目、歌词与控制，路径保持精确 /playing */}
+          <Route path="/playing" element={<PlayingPage />} />
         </Route>
         {/* 其余路径一律回到文件页 */}
         <Route path="*" element={<Navigate to="/files" replace />} />

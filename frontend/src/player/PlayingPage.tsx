@@ -1,0 +1,80 @@
+// 全屏播放页：大封面 + 曲目信息 + 歌词 + 播放控制；
+// 无当前曲目时展示空状态并引导返回音乐库（/library 路由由后续任务提供，此处只保证链接地址）
+import { useEffect, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import { coverUrl } from '../api/media'
+import { usePlayer } from './PlayerContext'
+import { Lyrics } from './Lyrics'
+
+export function PlayingPage() {
+  // 播放器状态与动作：当前曲目、播放态、当前进度与上一首/播放暂停/下一首/跳转
+  const { current, playing, position, toggle, next, prev, seek } = usePlayer()
+  // 返回上一页（保留浏览历史，避免固定跳回文件页）
+  const navigate = useNavigate()
+  // 封面加载失败标记：后端 404 等情况下回退占位图标
+  const [coverFailed, setCoverFailed] = useState(false)
+
+  // 换曲时复位封面失败标记：失败态只属于上一曲的封面 URL，
+  // 不复位会让上一曲的 404 污染新曲（新曲有封面也显示占位图标）
+  useEffect(() => {
+    setCoverFailed(false)
+  }, [current?.path])
+
+  // 空状态：没有可播放的曲目时只展示提示与音乐库入口
+  if (!current) {
+    return (
+      <div className="playing-empty">
+        <p>还没有正在播放的歌曲</p>
+        <Link to="/library">返回音乐库</Link>
+      </div>
+    )
+  }
+
+  return (
+    <div className="playing-page">
+      {/* 返回按钮：回到进入本页之前的页面 */}
+      <button
+        type="button"
+        className="playing-back"
+        aria-label="返回"
+        onClick={() => { navigate(-1) }}
+      >
+        ← 返回
+      </button>
+      {/* 封面：有内嵌封面且未加载失败时显示图片，否则显示音符占位 */}
+      {current.media !== null && current.media.hasCover && !coverFailed ? (
+        <img
+          className="playing-cover"
+          src={coverUrl(current.path)}
+          alt="封面"
+          onError={() => { setCoverFailed(true) }}
+        />
+      ) : (
+        <div className="playing-cover playing-cover-placeholder" aria-hidden="true">🎵</div>
+      )}
+      {/* 信息区：标签缺失时回退文件名、未知歌手与未知专辑 */}
+      <div className="playing-info">
+        <h1 className="playing-title">{current.media?.title || current.name}</h1>
+        <p className="playing-artist">{current.media?.artist || '未知歌手'}</p>
+        <p className="playing-album">{current.media?.album || '未知专辑'}</p>
+      </div>
+      {/* 歌词区：随播放进度高亮，点击同步歌词行跳转播放 */}
+      <div className="playing-lyrics">
+        <Lyrics path={current.path} position={position} onSeek={seek} />
+      </div>
+      {/* 控制区：上一首 / 播放暂停 / 下一首（进度条与队列入口不在此页，避免与底栏重复） */}
+      <div className="playing-controls">
+        <button type="button" className="playing-btn" aria-label="上一首" onClick={prev}>⏮</button>
+        <button
+          type="button"
+          className="playing-btn"
+          aria-label={playing ? '暂停' : '播放'}
+          onClick={toggle}
+        >
+          {playing ? '⏸' : '⏯'}
+        </button>
+        <button type="button" className="playing-btn" aria-label="下一首" onClick={next}>⏭</button>
+      </div>
+    </div>
+  )
+}
