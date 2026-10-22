@@ -682,9 +682,10 @@ a.entry-name:hover {
     width: min(260px, 60vw);
   }
 
-  /* 内层歌词随外层同步收紧，避免末尾内容被裁掉无法滚动 */
-  .lyrics-scroll,
-  .lyrics-static {
+  /* 内层歌词随外层同步收紧，避免末尾内容被裁掉无法滚动；
+     使用后代选择器提高特异性，确保覆盖后写的 60vh 基础规则 */
+  .playing-lyrics .lyrics-scroll,
+  .playing-lyrics .lyrics-static {
     max-height: 40vh;
   }
 }
