@@ -1,5 +1,7 @@
-// 媒体域接口工具：音频/视频扩展名判定与流/封面地址拼接（扩展名清单的全局唯一定义源）
+// 媒体域接口工具：音频/视频扩展名判定、流/封面地址拼接与歌词查询
+// （扩展名清单的全局唯一定义源）
 // 注意：清单含前导点且统一小写，判定前先做同样归一化（大小写不敏感）
+import { api } from './client'
 
 // 支持在线播放的音频扩展名（与后端流接口能力一致）
 export const AUDIO_EXTS = ['.mp3', '.flac', '.ogg', '.oga', '.m4a', '.wav']
@@ -32,4 +34,22 @@ export function streamUrl(path: string): string {
 // 封面地址（仅 hasCover 的音频使用；无封面时后端返回 404，调用方以 onError 隐藏兜底）
 export function coverUrl(path: string): string {
   return `/api/media/cover?path=${encodeURIComponent(path)}`
+}
+
+// 同步歌词单行：time 为相对歌曲开头的秒数，text 为该行文本
+export interface LyricLine {
+  time: number
+  text: string
+}
+
+// 歌词查询结果：synced 表示行带时间轴；source 标明歌词来源（lrc 文件/音频内嵌/无）
+export interface LyricsResult {
+  synced: boolean
+  source: 'lrc' | 'embedded' | 'none'
+  lines: LyricLine[]
+}
+
+// 查询指定曲目的歌词：后端保证 lines 已按 time 升序，无歌词时仍返回 200
+export function fetchLyrics(path: string): Promise<LyricsResult> {
+  return api<LyricsResult>(`/api/media/lyrics?path=${encodeURIComponent(path)}`)
 }

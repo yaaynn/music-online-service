@@ -9,6 +9,13 @@
   --color-danger: #d94848;         /* 错误/危险色 */
   --color-border: #e3e6eb;         /* 边框色 */
   --sidebar-width: 200px;          /* 侧栏宽度 */
+  --player-height: 84px;           /* 固定播放条高度（底部预留/错误条/播放页统一引用） */
+  --player-bg: #ffffff;            /* 底部播放条背景 */
+  --playing-bg: #121212;           /* 全屏播放页沉浸式背景 */
+  --playing-text: #f2f2f2;         /* 播放页主文本色 */
+  --playing-text-muted: #9a9a9a;   /* 播放页次要文本色 */
+  --playing-accent: #6f9bff;       /* 播放页强调色（当前歌词/高亮） */
+  --queue-width: 320px;            /* 播放列表抽屉宽度 */
 }
 
 /* ===== 基础重置 ===== */
@@ -181,8 +188,8 @@ input {
   flex: 1;
   min-width: 0;
   padding: 20px;
-  /* 底部为固定播放条预留空间 */
-  padding-bottom: 84px;
+  /* 底部为固定播放条预留空间，与播放条实际高度共用同一变量 */
+  padding-bottom: var(--player-height);
 }
 
 /* ===== 回收站页 ===== */
@@ -367,17 +374,27 @@ a.entry-name:hover {
   z-index: 20;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 16px;
+  /* 固定高度与 --player-height 一致，避免播放页底部出现缝隙 */
+  height: var(--player-height);
   padding: 10px 16px;
-  background: var(--color-surface);
+  background: var(--player-bg);
   border-top: 1px solid var(--color-border);
 }
 
-/* 封面缩略图与无封面占位 */
+/* 左侧组：封面与曲目信息，固定宽度不参与中部伸缩 */
+.player-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+/* 封面缩略图与无封面占位：统一 56×56 */
 .player-cover,
 .player-cover-placeholder {
-  width: 44px;
-  height: 44px;
+  width: 56px;
+  height: 56px;
   border-radius: 6px;
   object-fit: cover;
   flex-shrink: 0;
@@ -388,7 +405,7 @@ a.entry-name:hover {
   align-items: center;
   justify-content: center;
   background: var(--color-bg);
-  font-size: 20px;
+  font-size: 24px;
 }
 
 /* 标题/歌手：纵向堆叠，超长省略 */
@@ -397,6 +414,7 @@ a.entry-name:hover {
   flex-direction: column;
   gap: 2px;
   width: 160px;
+  min-width: 0;
   flex-shrink: 0;
   overflow: hidden;
 }
@@ -411,6 +429,16 @@ a.entry-name:hover {
 .player-artist {
   font-size: 12px;
   color: var(--color-text-muted);
+}
+
+/* 中部组：控制按钮在上、进度与时间在下，占满剩余宽度 */
+.player-center {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
 }
 
 /* 控制按钮区 */
@@ -435,15 +463,488 @@ a.entry-name:hover {
   opacity: 0.7;
 }
 
-/* 进度条占满剩余宽度，音量条固定窄宽 */
+/* 进度行：进度条占满剩余宽度，时间显示固定不换行 */
+.player-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+}
+
 .player-seek {
   flex: 1;
   min-width: 0;
 }
 
+/* 时间显示：12px 次要色 + 等宽数字，避免秒数跳动导致排版抖动 */
+.player-time {
+  font-size: 12px;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 右侧组：模式、音量、播放列表、展开，固定宽度不参与中部伸缩 */
+.player-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* 音量条固定窄宽 */
 .player-volume {
   width: 80px;
   flex-shrink: 0;
+}
+
+/* 窄屏播放条：隐藏音量条并放开信息区固定宽度，优先保证进度条与时间可用 */
+@media (max-width: 900px) {
+  .player-volume {
+    display: none;
+  }
+
+  .player-meta {
+    width: auto;
+    max-width: 120px;
+  }
+}
+
+/* ===== 全屏播放页（深色沉浸式） ===== */
+/* 用负 margin 抵消 .app-main 的 20px 内边距与播放条预留高度，铺满整个主内容区 */
+.playing-page {
+  margin: -20px -20px calc(-1 * var(--player-height));
+  /* 底部额外留白，避免内容被固定播放条遮挡 */
+  padding: 16px 24px calc(var(--player-height) + 16px);
+  min-height: calc(100vh - var(--player-height));
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  background: var(--playing-bg);
+  color: var(--playing-text);
+}
+
+/* 返回按钮：透明按钮 + 浅色文字，靠左上放置 */
+.playing-back {
+  align-self: flex-start;
+  padding: 4px 8px;
+  border: none;
+  background: transparent;
+  color: var(--playing-text-muted);
+  font-size: 14px;
+}
+
+.playing-back:hover {
+  color: var(--playing-text);
+}
+
+/* 主体区：左侧封面/信息、右侧歌词，横向居中 */
+.playing-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 48px;
+}
+
+/* 左侧组：封面与信息纵向居中 */
+.playing-left {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  flex-shrink: 0;
+}
+
+/* 大封面：正方形，随视口收缩但不超过 360px */
+.playing-cover {
+  width: min(360px, 40vw);
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 12px;
+}
+
+/* 无封面占位：深色渐变 + 大号音符居中 */
+.playing-cover-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #1e1e1e 0%, #333333 100%);
+  color: var(--playing-text-muted);
+  font-size: 64px;
+}
+
+/* 信息区：标题醒目，歌手/专辑弱化 */
+.playing-info {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: center;
+}
+
+.playing-title {
+  margin: 0;
+  font-size: 22px;
+  color: var(--playing-text);
+}
+
+.playing-artist,
+.playing-album {
+  margin: 0;
+  color: var(--playing-text-muted);
+}
+
+.playing-album {
+  font-size: 12px;
+}
+
+/* 歌词区：占右侧约 40%，最高 60vh */
+.playing-lyrics {
+  flex: 0 0 40%;
+  max-width: 40%;
+  max-height: 60vh;
+  overflow: hidden;
+}
+
+/* 控制区：页面底部横向居中 */
+.playing-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  padding-bottom: 8px;
+}
+
+.playing-btn {
+  padding: 6px 10px;
+  border: none;
+  background: transparent;
+  color: var(--playing-text);
+  font-size: 26px;
+  line-height: 1;
+}
+
+/* hover 提亮（同时覆盖按钮默认透明度变化） */
+.playing-btn:hover {
+  color: #ffffff;
+  opacity: 1;
+}
+
+/* 播放列表按钮：与主控制按钮同排，但视觉次要（略小、浅灰） */
+.playing-queue-btn {
+  color: var(--playing-text-muted);
+  font-size: 20px;
+}
+
+.playing-queue-btn:hover {
+  color: var(--playing-text);
+}
+
+/* 桌面歌词按钮：与播放列表同排的次要入口，仅 Electron 壳渲染 */
+.playing-desktop-lyrics-btn {
+  color: var(--playing-text-muted);
+  font-size: 20px;
+}
+
+.playing-desktop-lyrics-btn:hover {
+  color: var(--playing-text);
+}
+
+/* 空状态：无当前曲目时沿用深色底，避免与沉浸式页面割裂 */
+.playing-empty {
+  margin: -20px -20px calc(-1 * var(--player-height));
+  min-height: calc(100vh - var(--player-height));
+  padding: 40px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background: var(--playing-bg);
+  color: var(--playing-text-muted);
+}
+
+.playing-empty a {
+  color: var(--playing-accent);
+}
+
+/* 宽屏以下改为纵向排列：封面在上、歌词在下 */
+@media (max-width: 860px) {
+  .playing-body {
+    flex-direction: column;
+    gap: 24px;
+  }
+
+  .playing-left {
+    order: 1;
+  }
+
+  .playing-lyrics {
+    order: 2;
+    flex: 0 0 auto;
+    width: 100%;
+    max-width: none;
+    max-height: 40vh;
+  }
+
+  .playing-cover {
+    width: min(260px, 60vw);
+  }
+
+  /* 内层歌词随外层同步收紧，避免末尾内容被裁掉无法滚动；
+     使用后代选择器提高特异性，确保覆盖后写的 60vh 基础规则 */
+  .playing-lyrics .lyrics-scroll,
+  .playing-lyrics .lyrics-static {
+    max-height: 40vh;
+  }
+}
+
+/* ===== 歌词（同时服务全屏播放页） ===== */
+/* 同步歌词滚动容器：超过视口 60% 后内部滚动，滚动条细化不抢视觉 */
+.lyrics-scroll {
+  max-height: 60vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
+}
+
+/* 歌词行：透明按钮、居中、行高 2，未激活时半透明白 */
+.lyrics-line {
+  display: block;
+  width: 100%;
+  padding: 4px 8px;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.45);
+  font-size: 15px;
+  line-height: 2;
+  text-align: center;
+  transition: color 0.2s ease, font-size 0.2s ease;
+}
+
+.lyrics-line:hover {
+  color: rgba(255, 255, 255, 0.8);
+}
+
+/* 当前行：白色、加粗、字号略大并保持居中 */
+.lyrics-line-active {
+  color: var(--playing-text);
+  font-weight: 600;
+  font-size: 17px;
+}
+
+/* 静态歌词：浅灰居中，保留原始换行 */
+.lyrics-static {
+  max-height: 60vh;
+  overflow-y: auto;
+  color: var(--playing-text-muted);
+  text-align: center;
+  white-space: pre-wrap;
+  line-height: 2;
+}
+
+/* 静态歌词段落去掉默认外边距，避免行距被撑开 */
+.lyrics-static p {
+  margin: 0;
+}
+
+/* 歌词空态/加载中/失败：次要色居中提示 */
+.lyrics-empty {
+  padding: 24px 8px;
+  color: var(--playing-text-muted);
+  text-align: center;
+}
+
+/* ===== 播放列表抽屉（覆盖全应用，置于最上层） ===== */
+/* 遮罩：fixed 铺满视口，点击关闭 */
+.queue-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+/* 抽屉本体：贴右侧全高，纵向 flex 布局 */
+.queue-panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 61;
+  width: var(--queue-width);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  background: var(--color-surface);
+  box-shadow: -4px 0 16px rgba(0, 0, 0, 0.15);
+}
+
+/* 头部：标题与关闭按钮两端对齐 */
+.queue-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.queue-heading {
+  margin: 0;
+  font-size: 16px;
+}
+
+.queue-close {
+  padding: 2px 8px;
+  border: none;
+  background: none;
+  font-size: 16px;
+}
+
+/* 统计与空态：次要色 */
+.queue-count,
+.queue-empty {
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+/* 头部下方的首处统计留出间距 */
+.queue-header + .queue-count {
+  margin: 10px 0;
+}
+
+.queue-empty {
+  padding: 24px 0;
+  text-align: center;
+}
+
+/* 列表：占满剩余高度并内部滚动 */
+.queue-list {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+/* 队列项：主按钮占满，移除按钮固定在右侧 */
+.queue-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 6px;
+}
+
+/* 当前项：主色浅底 + 主色文字 */
+.queue-item-current {
+  background: rgba(61, 111, 224, 0.1);
+  color: var(--color-primary);
+}
+
+/* 主按钮：横向排布序号/标题/歌手/时长 */
+.queue-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+
+.queue-item-main:hover {
+  background: rgba(0, 0, 0, 0.04);
+}
+
+/* 序号列：固定宽度，当前项跟随主色 */
+.queue-index {
+  width: 20px;
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+  text-align: center;
+}
+
+.queue-item-current .queue-index {
+  color: var(--color-primary);
+}
+
+/* 标题：占满剩余空间并省略 */
+.queue-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 歌手与时长：次要信息弱化，时长等宽数字 */
+.queue-artist,
+.queue-duration {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+/* 歌手名允许收缩并省略，避免长名称挤压标题与移除按钮 */
+.queue-artist {
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 30%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queue-duration {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 移除按钮：文字按钮，hover 变危险色 */
+.queue-remove {
+  flex-shrink: 0;
+  padding: 4px 8px;
+  border: none;
+  background: none;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.queue-remove:hover {
+  color: var(--color-danger);
+}
+
+/* 底部：顶部边框 + 两端对齐 */
+.queue-footer {
+  margin-top: 12px;
+  padding-top: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-top: 1px solid var(--color-border);
+}
+
+/* 清空按钮：次要描边按钮 */
+.queue-clear {
+  padding: 6px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
+.queue-clear:hover:enabled {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.queue-clear:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 /* ===== 播放失败提示条（音频/视频通用，置于播放条上方） ===== */
@@ -451,7 +952,7 @@ a.entry-name:hover {
   position: fixed;
   left: var(--sidebar-width);
   right: 0;
-  bottom: 64px;
+  bottom: var(--player-height);
   z-index: 30;
   display: flex;
   align-items: center;
@@ -660,4 +1161,334 @@ a.entry-name:hover {
 /* 上传失败提示（后端中文消息就地显示） */
 .upload-error {
   color: var(--color-danger);
+}
+
+/* ===== 音乐库页 ===== */
+/* 页面容器：最大宽度与文件页一致（960px） */
+.library-page {
+  max-width: 960px;
+}
+
+/* 顶部栏：标题靠左，统计与刷新靠右 */
+.library-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.library-title {
+  margin: 0;
+  font-size: 20px;
+}
+
+/* 顶部右组：统计文案与刷新按钮横向排列 */
+.library-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+/* 统计与专辑/歌手次要信息：统一使用弱化色 */
+.library-stats,
+.library-card-artist,
+.library-card-count {
+  color: var(--color-text-muted);
+}
+
+.library-stats {
+  font-size: 13px;
+}
+
+/* 加载与错误提示 */
+.library-loading {
+  color: var(--color-text-muted);
+}
+
+.library-error {
+  color: var(--color-danger);
+}
+
+/* 视图切换按钮组：专辑/歌手两个页内切换入口 */
+.library-views {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+/* 切换按钮：默认描边样式，hover 用主色提示可点 */
+.library-tab {
+  padding: 6px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+}
+
+.library-tab:hover {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+/* 当前视图：主色实底 + 白字（与 aria-pressed 状态保持一致） */
+.library-tab[aria-pressed='true'] {
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+  color: #fff;
+}
+
+/* 专辑网格：自适应列宽，最小 160px，间距 16px */
+.library-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 16px;
+}
+
+/* 专辑卡片：纵向排列、透明背景，hover 提亮并显示主色边框 */
+.library-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+
+.library-card:hover {
+  background: var(--color-surface);
+  border-color: var(--color-primary);
+}
+
+/* 卡片封面：1:1 方形并裁切填满，圆角 8px */
+.library-card-cover {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 8px;
+}
+
+/* 无封面占位：浅色渐变底 + 居中音符（卡片与详情共用） */
+.library-cover-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #eef2fa 0%, #dde5f5 100%);
+  color: var(--color-text-muted);
+  font-size: 32px;
+}
+
+/* 卡片文字：专辑名正常色，歌手与曲目数为弱化色 */
+.library-card-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-card-artist,
+.library-card-count {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 详情容器：纵向堆叠，与上方切换按钮留出间距 */
+.library-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* 详情返回按钮：文字按钮样式，hover 下划线 */
+.library-back {
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--color-primary);
+}
+
+.library-back:hover {
+  text-decoration: underline;
+}
+
+/* 详情头部：封面、信息与播放全部横向排列，按钮靠右 */
+.library-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+/* 详情封面：固定 120×120，保持裁切填充 */
+.library-detail-cover {
+  width: 120px;
+  height: 120px;
+  flex-shrink: 0;
+  object-fit: cover;
+  border-radius: 8px;
+}
+
+/* 详情占位沿用 120×120 尺寸（覆盖占位类的自适应宽度） */
+.library-detail-cover.library-cover-placeholder {
+  width: 120px;
+  height: 120px;
+  font-size: 40px;
+}
+
+/* 详情信息区：占据剩余宽度，长名称可省略 */
+.library-detail-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.library-detail-name {
+  margin: 0 0 6px;
+  font-size: 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-detail-artist,
+.library-detail-count {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+
+/* 播放全部按钮：覆盖 .btn-primary 的纵向内边距，改为常规横向按钮 */
+.library-play-all {
+  flex-shrink: 0;
+  margin-left: auto;
+  padding: 8px 18px;
+}
+
+/* 曲目列表：白色卡片容器，行间以分隔线区隔 */
+.library-track-list {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+
+/* 曲目行：整行按钮，横向排布序号/曲名/时长 */
+.library-track {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 12px;
+  border: none;
+  border-bottom: 1px solid var(--color-border);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+
+.library-track:last-child {
+  border-bottom: none;
+}
+
+.library-track:hover {
+  background: #f7f9fc;
+}
+
+/* 序号与时长：弱化色；时长等宽数字，避免占位符与真实时长排版抖动 */
+.library-track-index,
+.library-track-duration {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.library-track-index {
+  width: 24px;
+  text-align: right;
+}
+
+.library-track-duration {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 曲名：占满剩余空间，超长省略 */
+.library-track-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 歌手列表：纵向排列的卡片列表 */
+.library-artist-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* 歌手行：名称与曲目数两端对齐，hover 提亮背景 */
+.library-artist-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  color: inherit;
+  text-align: left;
+}
+
+.library-artist-item:hover {
+  background: #f7f9fc;
+}
+
+/* 歌手名：可收缩省略；曲目数固定不换行 */
+.library-artist-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-artist-count {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+/* 空库提示：与空目录样式同构，链接引导到文件页上传 */
+.library-empty {
+  padding: 40px;
+  text-align: center;
+  color: var(--color-text-muted);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+
+.library-empty a {
+  color: var(--color-primary);
+}
+
+/* 窄屏：详情头部改为纵向，播放全部按钮左对齐 */
+@media (max-width: 640px) {
+  .library-detail-head {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .library-play-all {
+    margin-left: 0;
+  }
 }

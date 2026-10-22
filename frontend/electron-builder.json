@@ -1,0 +1,22 @@
+{
+  "$schema": "https://raw.githubusercontent.com/electron-userland/electron-builder/master/packages/app-builder-lib/scheme.json",
+  "appId": "com.yaaynn.music-online-service",
+  "productName": "家庭云音乐",
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "electron/**/*",
+    "package.json"
+  ],
+  "mac": {
+    "target": [
+      "dmg"
+    ]
+  },
+  "win": {
+    "target": [
+      "nsis"
+    ]
+  }
+}

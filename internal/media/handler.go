@@ -17,6 +17,9 @@ import (
 //     （含内存/磁盘两级缓存，封面文件随解析落盘到缓存目录），
 //     从缓存目录读 <sha256(abs)>.<ext> 返回；tagger 为 nil（未装配标签解析）或
 //     文件非音频/无封面 → 404
+//   - GET /api/media/lyrics?path=R  歌词查询（实现在 lyrics.go）：同名 .lrc 优先，
+//     其次内嵌歌词；无歌词也返回 200（source:"none"、lines:[]）；
+//     路径穿越/目录 → 400，文件不存在 → 404；tagger 为 nil 时跳过内嵌来源、仍读 .lrc
 //
 // 鉴权由装配方在 mux 外套 auth.RequireAuth（任务 12 统一组装），本包不做鉴权。
 // 注意：本包不可 import internal/files（files 的目录浏览引用本包类型，会成环），
@@ -89,6 +92,43 @@ func NewHandler(root string, tagger *CachedTagger) http.Handler {
 		// 文件名自带扩展名 → ServeContent 按扩展名推断 Content-Type
 		// （.jpg→image/jpeg 等为标准库内建表）；修改时间供 If-Modified-Since 条件请求
 		http.ServeContent(w, r, filepath.Base(cover), fi.ModTime(), f)
+	})
+
+	// GET /api/media/lyrics：同名 .lrc 优先，其次内嵌歌词；无歌词也为 200
+	mux.HandleFunc("GET /api/media/lyrics", func(w http.ResponseWriter, r *http.Request) {
+		rel := r.URL.Query().Get("path")
+		abs, err := pathsafe.Resolve(root, rel)
+		if err != nil {
+			// 穿越路径/绝对路径属于客户端参数错误，与 stream/cover 同口径
+			httpx.WriteErr(w, http.StatusBadRequest, "路径非法")
+			return
+		}
+
+		// 先校验主文件：不存在 → 404；目录 → 400（歌词接口以音频文件为查询对象）
+		fi, err := os.Stat(abs)
+		if err != nil {
+			httpx.WriteErr(w, http.StatusNotFound, "文件不存在")
+			return
+		}
+		if fi.IsDir() {
+			httpx.WriteErr(w, http.StatusBadRequest, "路径非法")
+			return
+		}
+
+		res := noLyrics()
+		if tagger != nil {
+			// 读取失败仅可能是主文件在校验后被删等罕见竞态，按不存在处理
+			res, err = tagger.Lyrics(abs)
+			if err != nil {
+				httpx.WriteErr(w, http.StatusNotFound, "文件不存在")
+				return
+			}
+		} else if lrc, ok := readLRCFile(abs); ok {
+			// 未装配标签解析器：跳过内嵌来源，但仍可读取同名 .lrc
+			res = lrc
+		}
+
+		httpx.WriteJSON(w, http.StatusOK, res)
 	})
 
 	return mux

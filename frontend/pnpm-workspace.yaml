@@ -1,0 +1,7 @@
+# pnpm 12 起 package.json 的 pnpm 字段不再生效，构建脚本白名单改由此文件承载；
+# allowBuilds 为「包名 → 是否允许执行安装脚本」的映射
+allowBuilds:
+  electron: true
+  electron-builder: true
+  esbuild: true
+  electron-winstaller: true
