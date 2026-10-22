@@ -39,8 +39,11 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.DBPath != "./data/users.db" {
 		t.Errorf("DBPath 默认值应为 \"./data/users.db\"，实际: %q", cfg.DBPath)
 	}
-	if cfg.JWTTTLHours != 168 {
-		t.Errorf("JWTTTLHours 默认值应为 168，实际: %d", cfg.JWTTTLHours)
+	if cfg.AccessTTLHours != 720 {
+		t.Errorf("AccessTTLHours 默认值应为 720，实际: %d", cfg.AccessTTLHours)
+	}
+	if cfg.RefreshTTLHours != 1440 {
+		t.Errorf("RefreshTTLHours 默认值应为 1440，实际: %d", cfg.RefreshTTLHours)
 	}
 }
 
@@ -111,7 +114,8 @@ func TestLoadCustomValues(t *testing.T) {
 		"storage_dir = \"" + filepath.ToSlash(filepath.Join(tmpDir, "store")) + "\"",
 		"cache_dir = \"" + filepath.ToSlash(filepath.Join(tmpDir, "c")) + "\"",
 		"db_path = \"" + filepath.ToSlash(filepath.Join(tmpDir, "db.sqlite")) + "\"",
-		"jwt_ttl_hours = 24",
+		"access_ttl_hours = 24",
+		"refresh_ttl_hours = 48",
 		"jwt_secret = \"preset-secret\"",
 	}, "\n")
 	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
@@ -125,8 +129,11 @@ func TestLoadCustomValues(t *testing.T) {
 	if cfg.Listen != ":9090" {
 		t.Errorf("Listen 应为 \":9090\"，实际: %q", cfg.Listen)
 	}
-	if cfg.JWTTTLHours != 24 {
-		t.Errorf("JWTTTLHours 应为 24，实际: %d", cfg.JWTTTLHours)
+	if cfg.AccessTTLHours != 24 {
+		t.Errorf("AccessTTLHours 应为 24，实际: %d", cfg.AccessTTLHours)
+	}
+	if cfg.RefreshTTLHours != 48 {
+		t.Errorf("RefreshTTLHours 应为 48，实际: %d", cfg.RefreshTTLHours)
 	}
 	if cfg.JWTSecret != "preset-secret" {
 		t.Errorf("显式配置的 jwt_secret 应原样保留，实际: %q", cfg.JWTSecret)

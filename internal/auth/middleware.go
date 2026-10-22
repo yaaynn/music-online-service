@@ -32,7 +32,8 @@ func RequireAuth(secret string, next http.Handler) http.Handler {
 			}
 		}
 
-		user, err := ParseToken(secret, token)
+		// 期望类型为 access：刷新令牌不能用于访问普通接口
+		user, err := ParseToken(secret, token, TokenTypeAccess)
 		if err != nil {
 			// 无凭证、签名伪造、过期等所有失败情形统一返回，避免泄露失败细节
 			httpx.WriteErr(w, http.StatusUnauthorized, "未登录")

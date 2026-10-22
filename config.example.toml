@@ -13,8 +13,11 @@ cache_dir = "./cache"
 # SQLite 数据库文件路径
 db_path = "./data/users.db"
 
-# JWT 有效期（小时）
-jwt_ttl_hours = 168
+# 访问令牌有效期（小时）：默认 30 天
+access_ttl_hours = 720
+
+# 刷新令牌有效期（小时）：默认 60 天；每次刷新会同时轮换并续期两个令牌
+refresh_ttl_hours = 1440
 
 # JWT 签名密钥（留空则首次启动自动生成，密钥会写入数据库同目录下的 jwt_secret 文件）
 jwt_secret = ""

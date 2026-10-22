@@ -19,12 +19,13 @@ const secretFileName = "jwt_secret"
 
 // Config 是应用配置结构，字段通过 toml 标签与 TOML 键一一对应。
 type Config struct {
-	Listen      string `toml:"listen"`        // HTTP 监听地址，默认 ":8080"
-	StorageDir  string `toml:"storage_dir"`   // 文件存储目录，默认 "./storage"
-	CacheDir    string `toml:"cache_dir"`     // 缓存目录，默认 "./cache"
-	DBPath      string `toml:"db_path"`       // SQLite 数据库路径，默认 "./data/users.db"
-	JWTTTLHours int    `toml:"jwt_ttl_hours"` // JWT 有效期（小时），默认 168（7 天）
-	JWTSecret   string `toml:"jwt_secret"`    // JWT 签名密钥，为空时自动生成
+	Listen          string `toml:"listen"`            // HTTP 监听地址，默认 ":8080"
+	StorageDir      string `toml:"storage_dir"`       // 文件存储目录，默认 "./storage"
+	CacheDir        string `toml:"cache_dir"`         // 缓存目录，默认 "./cache"
+	DBPath          string `toml:"db_path"`           // SQLite 数据库路径，默认 "./data/users.db"
+	AccessTTLHours  int    `toml:"access_ttl_hours"`  // 访问令牌有效期（小时），默认 720（30 天）
+	RefreshTTLHours int    `toml:"refresh_ttl_hours"` // 刷新令牌有效期（小时），默认 1440（60 天）
+	JWTSecret       string `toml:"jwt_secret"`        // JWT 签名密钥，为空时自动生成
 }
 
 // Load 从 path 读取 TOML 配置文件，为空字段补齐默认值。
@@ -49,8 +50,11 @@ func Load(path string) (*Config, error) {
 	if cfg.DBPath == "" {
 		cfg.DBPath = "./data/users.db"
 	}
-	if cfg.JWTTTLHours == 0 {
-		cfg.JWTTTLHours = 168
+	if cfg.AccessTTLHours == 0 {
+		cfg.AccessTTLHours = 720
+	}
+	if cfg.RefreshTTLHours == 0 {
+		cfg.RefreshTTLHours = 1440
 	}
 
 	// 密钥为空时，读取或生成密钥文件

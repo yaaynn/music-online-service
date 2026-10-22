@@ -13,7 +13,7 @@ func newAuthEnv(t *testing.T) (string, http.Handler) {
 	t.Helper()
 	const secret = "test-secret"
 
-	token, err := IssueToken(secret, "alice", 5*time.Minute)
+	token, err := IssueToken(secret, "alice", 5*time.Minute, TokenTypeAccess)
 	if err != nil {
 		t.Fatalf("IssueToken: %v", err)
 	}
@@ -88,7 +88,7 @@ func TestForgedToken(t *testing.T) {
 	_, h := newAuthEnv(t)
 
 	// 用另一个密钥签发的 token 即"伪造 token"：签名校验应不通过
-	forged, err := IssueToken("wrong-secret", "alice", 5*time.Minute)
+	forged, err := IssueToken("wrong-secret", "alice", 5*time.Minute, TokenTypeAccess)
 	if err != nil {
 		t.Fatalf("IssueToken(伪造): %v", err)
 	}
@@ -101,5 +101,26 @@ func TestForgedToken(t *testing.T) {
 
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("状态码应为 401，实际 %d", rec.Code)
+	}
+}
+
+// TestRefreshTokenRejected 验证：刷新令牌不能用于访问普通接口（类型不符必须 401）。
+func TestRefreshTokenRejected(t *testing.T) {
+	_, h := newAuthEnv(t)
+
+	// 用同一密钥签发刷新令牌，仅类型不同
+	refresh, err := IssueToken("test-secret", "alice", 5*time.Minute, TokenTypeRefresh)
+	if err != nil {
+		t.Fatalf("IssueToken(refresh): %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(&http.Cookie{Name: "mos_token", Value: refresh})
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("刷新令牌访问普通接口应返回 401，实际 %d", rec.Code)
 	}
 }

@@ -78,7 +78,12 @@ func run(configPath string) error {
 	tagger := media.NewCachedTagger(cfg.CacheDir)
 
 	// 各业务处理器：内部均按完整 /api 路径自行路由
-	authH := auth.NewHandler(store, cfg.JWTSecret, time.Duration(cfg.JWTTTLHours)*time.Hour)
+	authH := auth.NewHandler(
+		store,
+		cfg.JWTSecret,
+		time.Duration(cfg.AccessTTLHours)*time.Hour,  // 访问令牌：默认 30 天
+		time.Duration(cfg.RefreshTTLHours)*time.Hour, // 刷新令牌：默认 60 天，每次刷新轮换并续期
+	)
 	filesH := files.NewHandler(
 		cfg.StorageDir,
 		tagger.Lookup, // CachedTagger.Lookup 恰好满足 files.TagLookup 签名
@@ -104,8 +109,10 @@ func run(configPath string) error {
 	// 根路由：/api/ 前缀统一套鉴权中间件（Bearer 头或 Cookie 任一通过即可）
 	mux := http.NewServeMux()
 	mux.Handle("/api/", auth.RequireAuth(cfg.JWTSecret, apiMux))
-	// 登录精确注册在根 mux：无需凭证即可访问（特异性高于 /api/ 前缀模式）
+	// 登录与刷新精确注册在根 mux：二者都无需有效访问令牌
+	// （特异性高于 /api/ 前缀模式，不会被 RequireAuth 拦截）
 	mux.Handle("POST /api/auth/login", authH)
+	mux.Handle("POST /api/auth/refresh", authH)
 	// 其余路径交给静态资源服务（embed 前端 + SPA 回退）
 	mux.Handle("/", web.Handler())
 
