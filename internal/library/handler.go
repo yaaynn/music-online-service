@@ -1,0 +1,71 @@
+package library
+
+import (
+	"errors"
+	"net/http"
+	"sync"
+	"time"
+
+	"music-online-service/internal/httpx"
+)
+
+// NewHandler 创建音乐库路由处理器，注册：
+//   - GET /api/library          返回音乐库扫描与聚合结果；
+//     refresh=1 强制重扫，其余取值（含缺省）命中 60 秒进程内缓存
+//
+// 鉴权由装配方在 mux 外套 auth.RequireAuth（任务 12 统一组装），本包不做鉴权。
+func NewHandler(root string, tagger TagLookup) http.Handler {
+	h := newHandler(root, tagger)
+	mux := http.NewServeMux()
+	mux.Handle("GET /api/library", h)
+	return mux
+}
+
+// newHandler 构造内部 handler 实例（测试可直接访问未导出字段）。
+func newHandler(root string, tagger TagLookup) *handler {
+	return &handler{scan: newScanner(root, tagger)}
+}
+
+// handler 是 GET /api/library 的实现：
+// 用互斥锁把扫描串行化，避免并发请求重复扫盘（缓存击穿）。
+type handler struct {
+	scan *scanner
+
+	mu       sync.Mutex // 保护 cached/cachedAt，并串行化扫描
+	cached   *Result    // 最近一次成功扫描结果
+	cachedAt time.Time  // 该结果对应的扫描起始时刻
+}
+
+// ServeHTTP 处理音乐库请求：
+//   - 缓存新鲜且非 refresh=1 → 直接返回缓存结果（scannedAt 保持首次时间）；
+//   - 否则执行扫描并刷新缓存；
+//   - 文件数超限 → 400；其余扫描失败 → 500。
+func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// 仅 refresh=1 触发强制重扫，其余取值（含 refresh=0）均走缓存
+	refresh := r.URL.Query().Get("refresh") == "1"
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	now := h.scan.clock()
+	if !refresh && h.cached != nil && now.Sub(h.cachedAt) < cacheTTL {
+		httpx.WriteJSON(w, http.StatusOK, h.cached)
+		return
+	}
+
+	res, err := h.scan.scan()
+	if err != nil {
+		if errors.Is(err, errTooManyFiles) {
+			// 文件数超限属于可调整的请求范围问题，按参数错误口径返回 400
+			httpx.WriteErr(w, http.StatusBadRequest, "音乐库文件过多，请缩小目录范围")
+			return
+		}
+		// 根目录不可读等扫描失败：不泄露内部错误细节
+		httpx.WriteErr(w, http.StatusInternalServerError, "扫描音乐库失败")
+		return
+	}
+
+	h.cached = res
+	h.cachedAt = now
+	httpx.WriteJSON(w, http.StatusOK, res)
+}
