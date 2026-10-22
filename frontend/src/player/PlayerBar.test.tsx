@@ -53,10 +53,14 @@ describe('底部播放条', () => {
     // 进度条（input[type=range]，以可访问名与音量条区分）存在
     const seekBar = screen.getByRole('slider', { name: '播放进度' })
     expect(seekBar).toBeInTheDocument()
+    // 时间显示：尚未同步时长时为「当前 00:00 / 总时长 --:--」
+    expect(document.querySelector('.player-time')).toHaveTextContent('00:00 / --:--')
     // jsdom 不加载媒体元数据：手动定义 duration=180 并派发 timeupdate 让上下文同步时长
     const audio = document.querySelector('audio')!
     Object.defineProperty(audio, 'duration', { value: 180, configurable: true })
     act(() => { audio.dispatchEvent(new Event('timeupdate')) })
+    // 时长同步后时间显示格式化为 mm:ss（00:00 / 03:00）
+    expect(document.querySelector('.player-time')).toHaveTextContent('00:00 / 03:00')
     // 进度条 change 到中点（90/180）→ seek 写回 audio.currentTime
     fireEvent.change(seekBar, { target: { value: '90' } })
     expect(audio.currentTime).toBe(90)

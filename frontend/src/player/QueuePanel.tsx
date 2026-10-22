@@ -3,16 +3,8 @@
 import { useEffect, useRef } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { usePlayer } from './PlayerContext'
-
-// 秒数格式化为 mm:ss：非有限值或负数（时长未知）统一返回占位符
-function formatTime(sec: number): string {
-  if (!Number.isFinite(sec) || sec < 0) return '--:--'
-  const total = Math.floor(sec)
-  const minutes = Math.floor(total / 60)
-  const seconds = total % 60
-  // 分钟与秒都补足两位（如 03:07）
-  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
-}
+// 时间格式化改为共享实现（与底部播放条同一套 mm:ss 规则）
+import { formatTime } from './formatTime'
 
 export function QueuePanel() {
   const {
@@ -56,20 +48,26 @@ export function QueuePanel() {
     const panel = panelRef.current
     if (!panel) return
     // 只统计可用按钮（队列为空时「清空队列」处于 disabled，需排除）
-    const focusables = panel.querySelectorAll<HTMLElement>('button:not([disabled])')
+    const focusables = Array.from(panel.querySelectorAll<HTMLElement>('button:not([disabled])'))
     if (focusables.length === 0) return
     const first = focusables[0]
     const last = focusables[focusables.length - 1]
     const active = document.activeElement
-    const inside = active instanceof Node && panel.contains(active)
+    // 焦点是否落在"当前可聚焦集合"内：点过 disabled 按钮、清空队列后按钮禁用等情况
+    // 会让焦点落到 body 或面板非按钮区域，此时统一拉回首元素，避免 Tab 逃出抽屉
+    if (!focusables.includes(active as HTMLElement)) {
+      e.preventDefault()
+      first.focus()
+      return
+    }
     if (e.shiftKey) {
-      // Shift+Tab：在首元素（或焦点已不在抽屉内）时跳到末尾，形成反向循环
-      if (!inside || active === first) {
+      // Shift+Tab：在首元素时跳到末尾，形成反向循环
+      if (active === first) {
         e.preventDefault()
         last.focus()
       }
-    } else if (!inside || active === last) {
-      // Tab：在末元素（或焦点已不在抽屉内）时回到开头，形成正向循环
+    } else if (active === last) {
+      // Tab：在末元素时回到开头，形成正向循环
       e.preventDefault()
       first.focus()
     }

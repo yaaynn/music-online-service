@@ -41,26 +41,32 @@ export function PlayingPage() {
       >
         ← 返回
       </button>
-      {/* 封面：有内嵌封面且未加载失败时显示图片，否则显示音符占位 */}
-      {current.media !== null && current.media.hasCover && !coverFailed ? (
-        <img
-          className="playing-cover"
-          src={coverUrl(current.path)}
-          alt="封面"
-          onError={() => { setCoverFailed(true) }}
-        />
-      ) : (
-        <div className="playing-cover playing-cover-placeholder" aria-hidden="true">🎵</div>
-      )}
-      {/* 信息区：标签缺失时回退文件名、未知歌手与未知专辑 */}
-      <div className="playing-info">
-        <h1 className="playing-title">{current.media?.title || current.name}</h1>
-        <p className="playing-artist">{current.media?.artist || '未知歌手'}</p>
-        <p className="playing-album">{current.media?.album || '未知专辑'}</p>
-      </div>
-      {/* 歌词区：随播放进度高亮，点击同步歌词行跳转播放 */}
-      <div className="playing-lyrics">
-        <Lyrics path={current.path} position={position} onSeek={seek} />
+      {/* 主体区：左侧封面与信息、右侧歌词；窄屏时由 CSS 改为纵向排列 */}
+      <div className="playing-body">
+        {/* 左侧组：封面 + 曲目信息，纵向居中 */}
+        <div className="playing-left">
+          {/* 封面：有内嵌封面且未加载失败时显示图片，否则显示音符占位 */}
+          {current.media !== null && current.media.hasCover && !coverFailed ? (
+            <img
+              className="playing-cover"
+              src={coverUrl(current.path)}
+              alt="封面"
+              onError={() => { setCoverFailed(true) }}
+            />
+          ) : (
+            <div className="playing-cover playing-cover-placeholder" aria-hidden="true">🎵</div>
+          )}
+          {/* 信息区：标签缺失时回退文件名、未知歌手与未知专辑 */}
+          <div className="playing-info">
+            <h1 className="playing-title">{current.media?.title || current.name}</h1>
+            <p className="playing-artist">{current.media?.artist || '未知歌手'}</p>
+            <p className="playing-album">{current.media?.album || '未知专辑'}</p>
+          </div>
+        </div>
+        {/* 歌词区：随播放进度高亮，点击同步歌词行跳转播放 */}
+        <div className="playing-lyrics">
+          <Lyrics path={current.path} position={position} onSeek={seek} />
+        </div>
       </div>
       {/* 控制区：上一首 / 播放暂停 / 下一首 / 播放列表（进度条不在此页，避免与底栏重复） */}
       <div className="playing-controls">
