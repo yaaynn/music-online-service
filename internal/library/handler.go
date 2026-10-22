@@ -13,7 +13,8 @@ import (
 //   - GET /api/library          返回音乐库扫描与聚合结果；
 //     refresh=1 强制重扫，其余取值（含缺省）命中 60 秒进程内缓存
 //
-// 鉴权由装配方在 mux 外套 auth.RequireAuth（任务 12 统一组装），本包不做鉴权。
+// 鉴权由装配方统一处理：main.go 已把本处理器挂到受保护子 mux，
+// 全局 auth.RequireAuth 中间件（/api/ 前缀）已生效，本包不重复鉴权。
 func NewHandler(root string, tagger TagLookup) http.Handler {
 	h := newHandler(root, tagger)
 	mux := http.NewServeMux()

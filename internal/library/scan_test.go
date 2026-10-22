@@ -54,15 +54,18 @@ func (m *mapTagger) CallCount() int {
 	return m.calls
 }
 
-// slowTagger 在返回标签前短暂休眠，并记录观测到的最大并发数，
+// slowTagger 在返回标签前短暂休眠，并记录调用次数与观测到的最大并发数，
 // 用于验证扫描信号量上限确实生效。
 type slowTagger struct {
-	inflight atomic.Int32
-	maxSeen  atomic.Int32
+	inflight atomic.Int32 // 当前在飞读取数
+	maxSeen  atomic.Int32 // 观测到的并发峰值
+	calls    atomic.Int32 // 累计调用次数
 }
 
-// Lookup 实现 TagLookup 接口：增加在飞计数、休眠后递减，并更新峰值。
+// Lookup 实现 TagLookup 接口：增加在飞计数、短暂休眠后递减，并更新峰值。
+// 休眠取极短值：既能保证 4 个 goroutine 重叠，又不让测试依赖长时间等待。
 func (s *slowTagger) Lookup(string) *media.MediaInfo {
+	s.calls.Add(1)
 	n := s.inflight.Add(1)
 	for {
 		cur := s.maxSeen.Load()
@@ -70,7 +73,7 @@ func (s *slowTagger) Lookup(string) *media.MediaInfo {
 			break
 		}
 	}
-	time.Sleep(10 * time.Millisecond)
+	time.Sleep(5 * time.Millisecond)
 	s.inflight.Add(-1)
 	return &media.MediaInfo{}
 }
@@ -309,8 +312,13 @@ func TestScanConcurrencyLimit(t *testing.T) {
 	if _, err := Scan(root, tg); err != nil {
 		t.Fatalf("Scan: %v", err)
 	}
-	if got := tg.maxSeen.Load(); got > scanConcurrency {
-		t.Fatalf("标签读取并发峰值应 ≤ %d，实际 %d", scanConcurrency, got)
+	// 每个候选音频都必须被解析一次，避免"未解析任何文件"让上限断言空过
+	if got := tg.calls.Load(); got != 12 {
+		t.Fatalf("tagger 调用次数应为 12，实际 %d", got)
+	}
+	// 峰值必须恰好达到上限：既验证不超限，也验证确实并发执行
+	if got := tg.maxSeen.Load(); got != int32(scanConcurrency) {
+		t.Fatalf("标签读取并发峰值应达到 %d，实际 %d", scanConcurrency, got)
 	}
 }
 
