@@ -36,6 +36,22 @@ describe('AuthContext', () => {
     })
   })
 
+  it('TestStartupRefreshesSession', async () => {
+    // 每次启动先调用刷新接口轮换双令牌，再通过 me() 确认登录态
+    let refreshCalls = 0
+    server.use(
+      http.post('*/api/auth/refresh', () => {
+        refreshCalls += 1
+        return HttpResponse.json({ username: 'alice' })
+      }),
+    )
+    renderWithProviders(<AuthProbe />, { user: 'alice' })
+    await waitFor(() => {
+      expect(screen.getByTestId('auth-state')).toHaveTextContent('alice')
+    })
+    expect(refreshCalls).toBe(1)
+  })
+
   it('TestMeFailLoggedOut', async () => {
     // me() 返回 401 → 登录态为 null
     renderWithProviders(<AuthProbe />, { user: null })

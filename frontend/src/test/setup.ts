@@ -9,13 +9,12 @@ import { server } from './msw-handlers'
 // （MSW 3 将原 onUnhandledRequest 选项更名为 onUnhandledFrame，语义不变）
 server.listen({ onUnhandledFrame: 'error' })
 
-// 每个用例结束后：卸载已渲染组件、恢复默认 handlers、清理会话/本地存储避免用例间串扰
+// 每个用例结束后：卸载已渲染组件、恢复默认 handlers、清理本地存储避免用例间串扰
 // （localStorage 会保存播放器队列等持久化状态，不清理会让上一个用例的状态泄漏到下一个）
 // （Vitest 未开启 globals 时 RTL 的自动 cleanup 不生效，须显式调用）
 afterEach(() => {
   cleanup()
   server.resetHandlers()
-  sessionStorage.clear()
   localStorage.clear()
 })
 

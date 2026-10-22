@@ -1,32 +1,27 @@
 // 认证相关接口封装：登录 / 登出 / 当前用户
-import { api, setToken } from './client'
+// 令牌由后端写入 HttpOnly Cookie，前端不读取、不保存
+import { api } from './client'
 
-// 登录响应：会话令牌与用户名
+// 登录响应：访问令牌（供命令行等非浏览器客户端使用）与用户名
 interface LoginResult {
   token: string
   username: string
 }
 
-// 登录：成功后把令牌存入 sessionStorage，后续请求自动附带 Bearer 头
+// 登录：成功后后端下发访问令牌与刷新令牌 Cookie，后续请求自动携带
 export async function login(username: string, password: string): Promise<{ token: string; username: string }> {
-  const result = await api<LoginResult>('/api/auth/login', {
+  return api<LoginResult>('/api/auth/login', {
     method: 'POST',
     body: JSON.stringify({ username, password }),
   })
-  setToken(result.token)
-  return result
 }
 
-// 登出：请求服务端清除 Cookie 会话；无论结果如何都移除本地令牌
+// 登出：服务端清除两个会话 Cookie；Cookie 由响应头失效，本地无需额外清理
 export async function logout(): Promise<void> {
-  try {
-    await api<{ message?: string }>('/api/auth/logout', { method: 'POST' })
-  } finally {
-    setToken(null)
-  }
+  await api<{ message?: string }>('/api/auth/logout', { method: 'POST' })
 }
 
-// 当前用户：凭 Bearer 令牌或 Cookie 任一凭证换取用户名
+// 当前用户：凭 Cookie 换取用户名（访问令牌过期时 api() 会自动刷新并重放）
 export function me(): Promise<{ username: string }> {
   return api<{ username: string }>('/api/auth/me')
 }

@@ -1,4 +1,4 @@
-// MSW 默认 handlers：覆盖后端全部 17 个端点的默认 200 响应，
+// MSW 默认 handlers：覆盖后端全部 18 个端点的默认 200 响应，
 // 各测试用例可经 server.use() 覆盖任意端点以模拟失败分支
 import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
@@ -8,6 +8,9 @@ export const server = setupServer(
   // 登录：默认一律成功，返回固定令牌与用户名（需要失败分支的用例自行覆盖）
   http.post('*/api/auth/login', () =>
     HttpResponse.json({ token: 'test-token', username: 'alice' })),
+  // 刷新：默认成功轮换（浏览器端只关心状态码与 Set-Cookie）
+  http.post('*/api/auth/refresh', () =>
+    HttpResponse.json({ username: 'alice' })),
   // 登出：默认成功
   http.post('*/api/auth/logout', () =>
     HttpResponse.json({ message: '已登出' })),

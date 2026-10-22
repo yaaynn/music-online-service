@@ -1,10 +1,13 @@
 // 全局认证上下文：提供登录态、加载态与登录/登出动作；
-// 启动时调用 me() 恢复会话，并监听 401 广播事件自动清除登录态
+// 启动时先刷新令牌再调用 me() 恢复会话，并监听 401 广播事件自动清除登录态
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Navigate } from 'react-router-dom'
-import { UNAUTHORIZED_EVENT } from '../api/client'
+import { UNAUTHORIZED_EVENT, refreshSession } from '../api/client'
 import { login as apiLogin, logout as apiLogout, me } from '../api/auth'
+
+// 常驻页面时的刷新间隔：每日续期一次，使 30 天访问令牌与 60 天刷新令牌都不会过期
+const SESSION_REFRESH_INTERVAL = 24 * 60 * 60 * 1000
 
 // 上下文值形状：user 为当前用户名（null 表示未登录），loading 表示会话恢复中
 interface AuthContextValue {
@@ -50,8 +53,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let cancelled = false
     // 记录本次初始化对应的纪元：只有纪元未变时结果才可写入登录态
     const startEpoch = epoch.current
-    // 启动恢复会话：me() 凭 sessionStorage 令牌或 Cookie 任一凭证成功即可
-    me()
+    // 启动恢复会话：先尝试刷新令牌——每次打开应用都轮换并续期双令牌，
+    // 只要在 60 天内打开过，登录就不会丢失；无刷新令牌时 refreshSession 返回 false，
+    // 随后由 me() 决定登录态（访问令牌仍有效时可继续使用）
+    refreshSession()
+      .then(() => me())
       .then((data) => {
         if (cancelled) return
         if (epoch.current === startEpoch) setUser(data.username)
@@ -81,6 +87,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       window.removeEventListener(UNAUTHORIZED_EVENT, handleUnauthorized)
     }
   }, [])
+
+  // 已登录且页面常驻时：每日续期一次，防止长期不关页面导致刷新令牌过期
+  useEffect(() => {
+    if (user === null) return
+    const timer = setInterval(() => {
+      // 定时刷新失败不主动登出：网络抖动不应打断使用，
+      // 真正失效会在下一次业务请求 401 时统一处理
+      void refreshSession()
+    }, SESSION_REFRESH_INTERVAL)
+    return () => clearInterval(timer)
+  }, [user])
 
   // 上下文值随登录态变化重建
   const value = useMemo<AuthContextValue>(
