@@ -154,8 +154,12 @@ function createLyricsWindowManager() {
     sendRender()
   }
 
-  // 切换点击穿透：双击、托盘菜单、全局快捷键共用
+  // 切换点击穿透：双击、托盘菜单、全局快捷键共用。
+  // 窗口尚未创建时直接忽略（不翻转、不持久化）：否则托盘可在无窗状态下
+  // 误开穿透并写盘，导致下次打开歌词窗即处于不可点击状态。
+  // 已创建但隐藏时仍允许切换，保持穿透状态与设置一致。
   function toggleClickThrough() {
+    if (win === null || win.isDestroyed()) return
     setClickThrough(!clickThrough)
   }
 
@@ -224,10 +228,13 @@ function createLyricsWindowManager() {
     win.setAlwaysOnTop(alwaysOnTop, 'screen-saver')
     applyClickThrough()
 
-    // 安全：歌词页只允许加载本地 lyrics.html，任何导航请求一律阻止
-    win.webContents.on('will-navigate', (event) => {
+    // 安全：歌词页只允许加载本地 lyrics.html；will-navigate 覆盖页面内跳转，
+    // will-redirect 覆盖服务端重定向，两者一律阻止，避免页面被导向外部地址
+    const preventNavigation = (event) => {
       event.preventDefault()
-    })
+    }
+    win.webContents.on('will-navigate', preventNavigation)
+    win.webContents.on('will-redirect', preventNavigation)
     // 安全：拒绝一切新窗口请求
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     // 右键菜单：只在歌词窗自身的上下文菜单事件中弹出
@@ -238,9 +245,10 @@ function createLyricsWindowManager() {
     win.on('close', () => { flushBoundsSave() })
     win.on('closed', () => { win = null })
 
-    // 页面加载完成后再补发最近载荷并显示：首次创建时窗口尚未就绪，
-    // 提前 send 会被丢弃，提前 show 会看到空白透明窗口
-    win.webContents.once('did-finish-load', () => {
+    // 页面每次加载完成后补发最近载荷：首次创建时窗口尚未就绪，提前 send 会被丢弃；
+    // 使用 on 而非 once，保证 Cmd+R 重载后仍能恢复歌词内容。首次加载完成后再显示，
+    // 避免出现空白透明窗口
+    win.webContents.on('did-finish-load', () => {
       sendRender()
       if (pendingShow) {
         pendingShow = false
@@ -248,7 +256,13 @@ function createLyricsWindowManager() {
       }
     })
 
-    win.loadFile(path.join(__dirname, 'lyrics.html'))
+    // 加载失败时记录中文错误并清除待显示标记，避免窗口永远静默不显示；
+    // ERR_ABORTED 来自退出/重载时的正常中断，不属于故障
+    win.loadFile(path.join(__dirname, 'lyrics.html')).catch((error) => {
+      pendingShow = false
+      if (error.code === 'ERR_ABORTED') return
+      console.error(`无法加载桌面歌词页面：${error.message}`)
+    })
   }
 
   // 隐藏歌词窗：不销毁，保留页面状态与最近载荷

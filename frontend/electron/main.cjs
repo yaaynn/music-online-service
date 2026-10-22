@@ -20,10 +20,9 @@ let mainWindow = null
 let tray = null
 // 是否处于真正的退出流程：false 时关闭窗口只隐藏到托盘
 let isQuitting = false
-// 桌面歌词窗管理器：首次 toggle 时才创建歌词窗，退出时统一销毁
+// 桌面歌词窗管理器：首次 toggle 时才创建歌词窗，退出时统一销毁；
+// 最近一次歌词载荷由管理器内部暂存，主进程不再重复持有
 let lyricsManager = null
-// 最近一次收到的歌词载荷：主进程暂存后转发给歌词窗管理器
-let lastLyricsPayload = null
 // 窗口尺寸写盘定时器句柄
 let boundsTimer = null
 
@@ -221,10 +220,9 @@ if (!app.requestSingleInstanceLock()) {
     createTray()
     createMenu()
 
-    // 歌词载荷：同源发送方校验后暂存并转发给歌词窗（窗口未创建时只暂存）
+    // 歌词载荷：同源发送方校验后转发给歌词窗（窗口未创建时由管理器暂存）
     ipcMain.on('lyrics:update', (event, payload) => {
       if (!isTrustedSender(event)) return
-      lastLyricsPayload = payload
       lyricsManager?.update(payload)
     })
     // 歌词窗开关：主窗口的「桌面歌词」按钮调用；非同源发送方一律忽略
