@@ -15,6 +15,13 @@ import type { Track } from '../player/PlayerContext'
 // 内容视图：专辑网格 / 歌手列表
 type View = 'albums' | 'artists'
 
+// 专辑详情选择键：只保存「专辑名 + 歌手」而非对象引用，
+// 刷新后从最新的 data.albums 重新派生，避免详情继续展示已被替换或已消失的旧专辑对象
+interface AlbumKey {
+  album: string
+  artist: string
+}
+
 // 封面组件：coverPath 为空或图片加载失败时回退为浅色渐变占位（🎵），
 // 失败态只属于当前封面 URL，path 变化时复位，避免上一张的 404 污染下一张
 function CoverArt({ path, coverClass }: { path: string | null; coverClass: string }) {
@@ -80,8 +87,8 @@ export function LibraryPage() {
   const [loading, setLoading] = useState(true)
   // 当前视图：默认专辑
   const [view, setView] = useState<View>('albums')
-  // 专辑详情选中项（null 表示停留在网格）
-  const [selectedAlbum, setSelectedAlbum] = useState<LibraryAlbum | null>(null)
+  // 专辑详情选择键（null 表示停留在网格）；实际专辑对象每次渲染从 data 派生
+  const [selectedAlbumKey, setSelectedAlbumKey] = useState<AlbumKey | null>(null)
   // 歌手详情选中项（null 表示停留在歌手列表）
   const [selectedArtist, setSelectedArtist] = useState<string | null>(null)
   // 请求序号：只接受最新一次请求的结果，避免刷新与首次加载的响应乱序覆盖
@@ -114,6 +121,35 @@ export function LibraryPage() {
     }
   }, [load])
 
+  // 从最新数据派生专辑详情：键存在但专辑已消失时得到 null（按网格展示），
+  // 专辑仍在但曲目/封面变化时自动使用新对象，避免持有过期引用
+  const selectedAlbum = useMemo<LibraryAlbum | null>(() => {
+    if (data === null || selectedAlbumKey === null) return null
+    return data.albums.find(
+      (album) => album.album === selectedAlbumKey.album && album.artist === selectedAlbumKey.artist,
+    ) ?? null
+  }, [data, selectedAlbumKey])
+
+  // 派生不到专辑时清除选择键，避免键长期停留在失效状态
+  useEffect(() => {
+    if (selectedAlbumKey !== null && selectedAlbum === null) {
+      setSelectedAlbumKey(null)
+    }
+  }, [selectedAlbumKey, selectedAlbum])
+
+  // 歌手是否仍存在于最新歌手统计中：不存在时详情立即回到歌手列表
+  const selectedArtistExists = useMemo(() => {
+    if (data === null || selectedArtist === null) return false
+    return data.artists.some((artist) => artist.artist === selectedArtist)
+  }, [data, selectedArtist])
+
+  // 歌手已消失时清除选择，避免刷新后继续展示过期歌手详情
+  useEffect(() => {
+    if (selectedArtist !== null && !selectedArtistExists) {
+      setSelectedArtist(null)
+    }
+  }, [selectedArtist, selectedArtistExists])
+
   // 歌手详情曲目：按专辑名升序筛选该歌手的专辑，再按后端曲目顺序拼接
   const artistTracks = useMemo<LibraryTrack[]>(() => {
     if (data === null || selectedArtist === null) return []
@@ -136,7 +172,7 @@ export function LibraryPage() {
   // 切换视图时清空详情选择，保证切换后落在对应列表/网格
   const switchView = (next: View) => {
     setView(next)
-    setSelectedAlbum(null)
+    setSelectedAlbumKey(null)
     setSelectedArtist(null)
   }
 
@@ -207,7 +243,7 @@ export function LibraryPage() {
                   <button
                     type="button"
                     className="library-back"
-                    onClick={() => { setSelectedAlbum(null) }}
+                    onClick={() => { setSelectedAlbumKey(null) }}
                   >
                     ← 返回
                   </button>
@@ -239,8 +275,8 @@ export function LibraryPage() {
                     <button
                       type="button"
                       className="library-card"
-                      key={`${album.album}-${album.artist}`}
-                      onClick={() => { setSelectedAlbum(album) }}
+                      key={JSON.stringify([album.album, album.artist])}
+                      onClick={() => { setSelectedAlbumKey({ album: album.album, artist: album.artist }) }}
                     >
                       <CoverArt path={album.coverPath} coverClass="library-card-cover" />
                       <span className="library-card-name">{album.album}</span>
@@ -251,7 +287,7 @@ export function LibraryPage() {
                 </div>
               )
             ) : (
-              selectedArtist !== null ? (
+              selectedArtist !== null && selectedArtistExists ? (
                 /* 歌手详情：返回、歌手名/曲目数/播放全部、该歌手全部曲目 */
                 <div className="library-detail">
                   <button

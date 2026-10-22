@@ -163,6 +163,40 @@ describe('音乐库页', () => {
     expect(screen.getByRole('button', { name: '刷新音乐库' })).toBeInTheDocument()
   })
 
+  it('TestRefreshDropsMissingAlbumDetail', async () => {
+    // 刷新后的数据只保留专辑B：此前打开的专辑A详情必须消失并回到网格，
+    // 验证详情从最新 data 派生而非持有旧专辑对象引用
+    const updated: LibraryResult = {
+      scannedAt: '2026-10-22T00:00:01Z',
+      trackCount: 1,
+      albums: [sampleLibrary.albums[1]],
+      artists: [{ artist: '歌手乙', trackCount: 1 }],
+    }
+    let requests = 0
+    server.use(
+      http.get('*/api/library', ({ request }) => {
+        requests += 1
+        // 首次请求返回完整样例；刷新请求（refresh=1）返回去掉专辑A后的结果
+        const refresh = new URL(request.url).searchParams.get('refresh') === '1'
+        return HttpResponse.json(refresh ? updated : sampleLibrary)
+      }),
+    )
+    renderLibrary()
+    const user = userEvent.setup()
+    // 进入专辑A详情
+    await user.click(await screen.findByRole('button', { name: /专辑A/ }))
+    expect(screen.getByRole('heading', { name: '专辑A' })).toBeInTheDocument()
+    // 刷新后专辑A已不存在：详情与旧曲目消失，回到只剩专辑B的网格
+    await user.click(screen.getByRole('button', { name: '刷新音乐库' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('heading', { name: '专辑A' })).not.toBeInTheDocument()
+    })
+    expect(screen.queryByText('第一首')).not.toBeInTheDocument()
+    expect(document.querySelectorAll('.library-card')).toHaveLength(1)
+    expect(screen.getByText('专辑B')).toBeInTheDocument()
+    expect(requests).toBe(2)
+  })
+
   it('TestRefreshSendsRefreshParam', async () => {
     // 记录每次请求的完整 URL，断言刷新请求携带 refresh=1
     const urls: string[] = []
