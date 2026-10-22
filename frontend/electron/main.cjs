@@ -1,8 +1,9 @@
 // Electron 主进程：创建加载后端页面的桌面窗口，并提供托盘常驻、单实例、
-// 窗口尺寸记忆、安全导航限制与歌词桥接 IPC（桌面歌词窗本身由任务 10 实现）
+// 窗口尺寸记忆、安全导航限制与歌词桥接 IPC；桌面歌词窗由 lyrics-window.cjs 管理
 const path = require('node:path')
-const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, screen } = require('electron')
+const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, screen, globalShortcut } = require('electron')
 const { loadSettings, updateSettings } = require('./settings.cjs')
+const { createLyricsWindowManager } = require('./lyrics-window.cjs')
 
 // 后端服务地址：默认本地 8080，可用环境变量 MOS_SERVER 覆盖（开发与局域网部署共用）
 const SERVER_URL = process.env.MOS_SERVER || 'http://localhost:8080'
@@ -19,7 +20,9 @@ let mainWindow = null
 let tray = null
 // 是否处于真正的退出流程：false 时关闭窗口只隐藏到托盘
 let isQuitting = false
-// 最近一次收到的歌词载荷：任务 9 仅暂存，任务 10 再广播给歌词窗
+// 桌面歌词窗管理器：首次 toggle 时才创建歌词窗，退出时统一销毁
+let lyricsManager = null
+// 最近一次收到的歌词载荷：主进程暂存后转发给歌词窗管理器
 let lastLyricsPayload = null
 // 窗口尺寸写盘定时器句柄
 let boundsTimer = null
@@ -146,12 +149,17 @@ function createWindow() {
   })
 }
 
-// 创建托盘：macOS 用文本标题占位图标，菜单提供显示/隐藏与退出
+// 创建托盘：macOS 用文本标题占位图标，菜单提供主窗口/歌词窗开关、穿透切换与退出
 function createTray() {
   tray = new Tray(nativeImage.createEmpty())
   tray.setToolTip('家庭云音乐')
   const contextMenu = Menu.buildFromTemplate([
     { label: '显示/隐藏', click: toggleWindow },
+    { type: 'separator' },
+    // 桌面歌词入口：与主窗口同一管理器，首次点击才创建歌词窗
+    { label: '显示/隐藏桌面歌词', click: () => { lyricsManager?.toggle() } },
+    // 穿透恢复路径之一：穿透后歌词窗收不到鼠标事件，仍可通过托盘菜单关闭穿透
+    { label: '切换桌面歌词点击穿透', click: () => { lyricsManager?.toggleClickThrough() } },
     { type: 'separator' },
     { label: '退出', click: () => { app.quit() } },
   ])
@@ -206,20 +214,37 @@ if (!app.requestSingleInstanceLock()) {
 
   // 应用就绪：创建窗口/托盘/菜单，并注册白名单 IPC
   app.whenReady().then(() => {
+    // 歌词窗管理器必须在托盘创建前就绪：托盘菜单点击时通过该实例控制歌词窗
+    lyricsManager = createLyricsWindowManager()
+
     createWindow()
     createTray()
     createMenu()
 
-    // 歌词载荷暂存：任务 10 的歌词窗会消费该值；非同源发送方一律忽略
+    // 歌词载荷：同源发送方校验后暂存并转发给歌词窗（窗口未创建时只暂存）
     ipcMain.on('lyrics:update', (event, payload) => {
       if (!isTrustedSender(event)) return
       lastLyricsPayload = payload
+      lyricsManager?.update(payload)
     })
-    // 歌词窗开关：任务 10 实现，此处仅占位，不创建任何窗口；非同源发送方一律忽略
+    // 歌词窗开关：主窗口的「桌面歌词」按钮调用；非同源发送方一律忽略
     ipcMain.on('lyrics:toggle-window', (event) => {
       if (!isTrustedSender(event)) return
-      // 任务 10：创建/显示/隐藏桌面歌词窗
+      lyricsManager?.toggle()
     })
+
+    // 点击穿透恢复路径之一：穿透后歌词窗收不到鼠标事件，全局快捷键是最直接的入口；
+    // 另一条恢复路径为托盘菜单「切换桌面歌词点击穿透」；注册失败只记日志，不阻断启动
+    try {
+      const registered = globalShortcut.register('CommandOrControl+Shift+L', () => {
+        lyricsManager?.toggleClickThrough()
+      })
+      if (!registered) {
+        console.warn('桌面歌词穿透快捷键注册失败（CommandOrControl+Shift+L 已被占用）')
+      }
+    } catch (error) {
+      console.warn(`桌面歌词穿透快捷键注册异常：${error.message}`)
+    }
 
     // macOS 点击 Dock 重新激活：无窗口时重建，有窗口时直接显示
     app.on('activate', () => {
@@ -243,6 +268,10 @@ if (!app.requestSingleInstanceLock()) {
         updateSettings({ window: { width, height, x, y } })
       }
     }
+    // 注销全局快捷键并销毁歌词窗（销毁前由管理器落盘最后位置）
+    globalShortcut.unregisterAll()
+    lyricsManager?.destroy()
+    lyricsManager = null
   })
 
   // 窗口全部关闭：本应用以托盘为常驻入口，所有平台都不退出

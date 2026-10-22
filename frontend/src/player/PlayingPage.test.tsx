@@ -1,7 +1,7 @@
 // 全屏播放页测试：当前曲目信息展示、无曲目空状态、播放暂停切换、
 // 上下曲切歌、以及返回按钮回到上一页（文件页）
 import { useEffect } from 'react'
-import { render, screen } from '@testing-library/react'
+import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -52,6 +52,8 @@ describe('全屏播放页', () => {
   afterEach(() => {
     // 恢复原型上的 play/pause 桩，避免用例间统计串扰
     vi.restoreAllMocks()
+    // 清除桌面能力 mock，防止污染后续用例（Web 环境不存在 mosDesktop）
+    delete window.mosDesktop
   })
 
   it('TestShowsTrackInfo', async () => {
@@ -113,6 +115,26 @@ describe('全屏播放页', () => {
     // 点击本页「播放列表」按钮 → 打开共享抽屉
     await user.click(screen.getByRole('button', { name: '播放列表' }))
     expect(screen.getByRole('dialog', { name: '播放列表' })).toBeInTheDocument()
+  })
+
+  it('TestDesktopLyricsButton', async () => {
+    // 注入桌面能力 mock：模拟 Electron 壳内的 mosDesktop
+    const desktopApi = {
+      isDesktop: true as const,
+      updateLyrics: vi.fn(),
+      toggleLyricsWindow: vi.fn(),
+    }
+    window.mosDesktop = desktopApi
+    renderPage(singleTrack)
+    const user = userEvent.setup()
+    // 桌面端点击「桌面歌词」→ 请求主进程切换歌词窗
+    await user.click(screen.getByRole('button', { name: '桌面歌词' }))
+    expect(desktopApi.toggleLyricsWindow).toHaveBeenCalled()
+    // 移除桌面能力后重新渲染：Web 端不出现该按钮
+    cleanup()
+    delete window.mosDesktop
+    renderPage(singleTrack)
+    expect(screen.queryByRole('button', { name: '桌面歌词' })).toBeNull()
   })
 
   it('TestBackButtonReturns', async () => {

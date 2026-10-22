@@ -80,6 +80,17 @@ export function PlayingPage() {
           {playing ? '⏸' : '⏯'}
         </button>
         <button type="button" className="playing-btn" aria-label="下一首" onClick={next}>⏭</button>
+        {/* 桌面歌词入口：仅 Electron 壳内渲染（Web 端不存在 mosDesktop） */}
+        {window.mosDesktop?.isDesktop && (
+          <button
+            type="button"
+            className="playing-btn playing-desktop-lyrics-btn"
+            aria-label="桌面歌词"
+            onClick={() => { window.mosDesktop?.toggleLyricsWindow() }}
+          >
+            🎤
+          </button>
+        )}
         {/* 播放列表入口：与底栏共用同一抽屉开关 */}
         <button
           type="button"

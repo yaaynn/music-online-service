@@ -641,6 +641,16 @@ a.entry-name:hover {
   color: var(--playing-text);
 }
 
+/* 桌面歌词按钮：与播放列表同排的次要入口，仅 Electron 壳渲染 */
+.playing-desktop-lyrics-btn {
+  color: var(--playing-text-muted);
+  font-size: 20px;
+}
+
+.playing-desktop-lyrics-btn:hover {
+  color: var(--playing-text);
+}
+
 /* 空状态：无当前曲目时沿用深色底，避免与沉浸式页面割裂 */
 .playing-empty {
   margin: -20px -20px calc(-1 * var(--player-height));
