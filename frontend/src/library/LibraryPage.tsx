@@ -8,7 +8,9 @@ import { Link } from 'react-router-dom'
 import { errorMessage } from '../api/client'
 import { fetchLibrary } from '../api/library'
 import type { LibraryAlbum, LibraryResult, LibraryTrack } from '../api/library'
-import { coverUrl } from '../api/media'
+import { CoverArt } from '../components/CoverArt'
+import { AddToPlaylistButton } from '../collection/AddToPlaylist'
+import { FavoriteAlbumButton, FavoriteArtistButton, FavoriteTrackButton } from '../collection/FavoriteButtons'
 import { usePlayer } from '../player/PlayerContext'
 import type { Track } from '../player/PlayerContext'
 
@@ -22,32 +24,10 @@ interface AlbumKey {
   artist: string
 }
 
-// 封面组件：coverPath 为空或图片加载失败时回退为浅色渐变占位（🎵），
-// 失败态只属于当前封面 URL，path 变化时复位，避免上一张的 404 污染下一张
-function CoverArt({ path, coverClass }: { path: string | null; coverClass: string }) {
-  const [failed, setFailed] = useState(false)
-  useEffect(() => {
-    setFailed(false)
-  }, [path])
+// 封面组件已提取到 components/CoverArt，音乐库、收藏页与歌单页共用同一实现
 
-  if (path === null || failed) {
-    return (
-      <div className={`${coverClass} library-cover-placeholder`} aria-hidden="true">
-        🎵
-      </div>
-    )
-  }
-  return (
-    <img
-      className={coverClass}
-      src={coverUrl(path)}
-      alt="封面"
-      onError={() => { setFailed(true) }}
-    />
-  )
-}
-
-// 曲目列表：专辑详情与歌手详情共用；点击某一行以传入的整组曲目为队列、从该行下标起播
+// 曲目列表：专辑详情与歌手详情共用；点击某一行以传入的整组曲目为队列、从该行下标起播。
+// 每行右侧提供收藏与「添加到歌单」动作，动作按钮与主播放按钮同级，避免按钮嵌套。
 function TrackList({
   tracks,
   onPlay,
@@ -58,19 +38,35 @@ function TrackList({
   return (
     <div className="library-track-list">
       {tracks.map((track, index) => (
-        <button
-          type="button"
-          className="library-track"
-          key={track.path}
-          onClick={() => { onPlay(index) }}
-        >
-          {/* 序号从 1 开始 */}
-          <span className="library-track-index">{index + 1}</span>
-          {/* 优先展示标签标题，缺失时回退文件名 */}
-          <span className="library-track-name">{track.media.title || track.name}</span>
-          {/* 后端未提供时长元数据，统一显示占位符 */}
-          <span className="library-track-duration">--:--</span>
-        </button>
+        <div className="library-track" key={track.path}>
+          {/* 主按钮：整行点击播放，从当前行起播 */}
+          <button
+            type="button"
+            className="library-track-main"
+            onClick={() => { onPlay(index) }}
+          >
+            {/* 序号从 1 开始 */}
+            <span className="library-track-index">{index + 1}</span>
+            {/* 优先展示标签标题，缺失时回退文件名 */}
+            <span className="library-track-name">{track.media.title || track.name}</span>
+            {/* 后端未提供时长元数据，统一显示占位符 */}
+            <span className="library-track-duration">--:--</span>
+          </button>
+          {/* 收藏歌曲 */}
+          <FavoriteTrackButton
+            track={{ path: track.path, name: track.name, title: track.media.title }}
+          />
+          {/* 添加到歌单 */}
+          <AddToPlaylistButton
+            track={{
+              path: track.path,
+              name: track.name,
+              title: track.media.title,
+              artist: track.media.artist,
+              album: track.media.album,
+            }}
+          />
+        </div>
       ))}
     </div>
   )
@@ -254,6 +250,12 @@ export function LibraryPage() {
                       <p className="library-detail-artist">{selectedAlbum.artist}</p>
                       <p className="library-detail-count">{selectedAlbum.tracks.length} 首</p>
                     </div>
+                    {/* 收藏整张专辑：键为专辑名 + 歌手 */}
+                    <FavoriteAlbumButton
+                      album={selectedAlbum.album}
+                      artist={selectedAlbum.artist}
+                      className="library-detail-favorite"
+                    />
                     {/* 播放全部：整张专辑作为队列，从第一首开始 */}
                     <button
                       type="button"
@@ -302,6 +304,11 @@ export function LibraryPage() {
                       <h2 className="library-detail-name">{selectedArtist}</h2>
                       <p className="library-detail-count">{artistTracks.length} 首</p>
                     </div>
+                    {/* 收藏该歌手 */}
+                    <FavoriteArtistButton
+                      artist={selectedArtist}
+                      className="library-detail-favorite"
+                    />
                     <button
                       type="button"
                       className="btn-primary library-play-all"

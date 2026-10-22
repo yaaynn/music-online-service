@@ -1,7 +1,15 @@
-// MSW 默认 handlers：覆盖后端全部 18 个端点的默认 200 响应，
+// MSW 默认 handlers：覆盖后端全部 28 个端点的默认 200 响应，
 // 各测试用例可经 server.use() 覆盖任意端点以模拟失败分支
 import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
+
+// 固定时间戳：歌单相关默认响应共用，避免用例依赖真实时钟
+const FIXED_TIME = '2026-10-22T00:00:00Z'
+
+// 构造歌单摘要默认响应；id/name 可按用例需要覆盖
+function playlistSummary(id: number, name: string) {
+  return { id, name, count: 0, createdAt: FIXED_TIME, updatedAt: FIXED_TIME }
+}
 
 export const server = setupServer(
   // ===== 认证 =====
@@ -65,4 +73,37 @@ export const server = setupServer(
       albums: [],
       artists: [],
     })),
+
+  // ===== 歌单 =====
+  // 歌单列表：默认空
+  http.get('*/api/playlists', () => HttpResponse.json({ playlists: [] })),
+  // 新建歌单：默认成功并回显请求名称
+  http.post('*/api/playlists', async ({ request }) => {
+    const body = await request.json() as { name?: string }
+    return HttpResponse.json(playlistSummary(1, body.name ?? '新歌单'), { status: 201 })
+  }),
+  // 歌单详情：默认空条目
+  http.get('*/api/playlists/:id', ({ params }) =>
+    HttpResponse.json({ ...playlistSummary(Number(params.id), '测试歌单'), items: [] })),
+  // 重命名：默认成功返回新名称
+  http.patch('*/api/playlists/:id', async ({ request, params }) => {
+    const body = await request.json() as { name?: string }
+    return HttpResponse.json(playlistSummary(Number(params.id), body.name ?? '测试歌单'))
+  }),
+  // 删除歌单：默认成功
+  http.delete('*/api/playlists/:id', () => HttpResponse.json({ message: '已删除歌单' })),
+  // 批量加曲：默认返回含一条目的详情（需要真实条目的用例自行覆盖）
+  http.post('*/api/playlists/:id/items', ({ params }) =>
+    HttpResponse.json({ ...playlistSummary(Number(params.id), '测试歌单'), items: [] })),
+  // 移除条目：默认返回空条目详情
+  http.delete('*/api/playlists/:id/items/:itemId', ({ params }) =>
+    HttpResponse.json({ ...playlistSummary(Number(params.id), '测试歌单'), items: [] })),
+
+  // ===== 收藏 =====
+  // 收藏列表：默认空
+  http.get('*/api/favorites', () => HttpResponse.json({ items: [] })),
+  // 新增收藏：默认成功（幂等由后端保证）
+  http.put('*/api/favorites', () => HttpResponse.json({ message: '已收藏' })),
+  // 取消收藏：默认成功
+  http.delete('*/api/favorites', () => HttpResponse.json({ message: '已取消收藏' })),
 )

@@ -8,6 +8,7 @@ import { downloadUrl } from '../api/files'
 import type { MediaInfo } from '../api/files'
 import { streamUrl } from '../api/media'
 import { PlayerProvider, usePlayer } from './PlayerContext'
+import { FavoritesProvider } from '../collection/FavoritesContext'
 import { PlayerBar } from './PlayerBar'
 import type { Track } from './PlayerContext'
 
@@ -46,8 +47,11 @@ function renderPlayer(withBar = false): { player: ReturnType<typeof usePlayer> }
   render(
     <MemoryRouter>
       <PlayerProvider>
-        <Probe />
-        {withBar && <PlayerBar />}
+        {/* 底部播放条包含收藏按钮，需要收藏上下文 */}
+        <FavoritesProvider>
+          <Probe />
+          {withBar && <PlayerBar />}
+        </FavoritesProvider>
       </PlayerProvider>
     </MemoryRouter>,
   )

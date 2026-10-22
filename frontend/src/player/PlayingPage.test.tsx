@@ -7,6 +7,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MediaInfo } from '../api/files'
 import { FilesPage } from '../files/FilesPage'
+import { FavoritesProvider } from '../collection/FavoritesContext'
 import { PlayerProvider, usePlayer } from './PlayerContext'
 import type { Track } from './PlayerContext'
 import { PlayingPage } from './PlayingPage'
@@ -40,9 +41,12 @@ function renderPage(tracks?: Track[], start = 0): void {
   render(
     <MemoryRouter initialEntries={['/playing']}>
       <PlayerProvider>
-        {tracks !== undefined && <Seeder tracks={tracks} start={start} />}
-        <PlayingPage />
-        <QueuePanel />
+        {/* 播放页内的收藏按钮依赖收藏上下文 */}
+        <FavoritesProvider>
+          {tracks !== undefined && <Seeder tracks={tracks} start={start} />}
+          <PlayingPage />
+          <QueuePanel />
+        </FavoritesProvider>
       </PlayerProvider>
     </MemoryRouter>,
   )
@@ -112,9 +116,9 @@ describe('全屏播放页', () => {
     // 初始抽屉关闭：不存在对话框
     expect(screen.queryByRole('dialog')).toBeNull()
     const user = userEvent.setup()
-    // 点击本页「播放列表」按钮 → 打开共享抽屉
-    await user.click(screen.getByRole('button', { name: '播放列表' }))
-    expect(screen.getByRole('dialog', { name: '播放列表' })).toBeInTheDocument()
+    // 点击本页「当前播放」按钮 → 打开共享抽屉
+    await user.click(screen.getByRole('button', { name: '当前播放' }))
+    expect(screen.getByRole('dialog', { name: '当前播放' })).toBeInTheDocument()
   })
 
   it('TestDesktopLyricsButton', async () => {
@@ -142,11 +146,13 @@ describe('全屏播放页', () => {
       // 两条历史记录、当前位于 /playing：返回即回到 /files
       <MemoryRouter initialEntries={['/files', '/playing']} initialIndex={1}>
         <PlayerProvider>
-          <Seeder tracks={singleTrack} start={0} />
-          <Routes>
-            <Route path="/files/*" element={<FilesPage />} />
-            <Route path="/playing" element={<PlayingPage />} />
-          </Routes>
+          <FavoritesProvider>
+            <Seeder tracks={singleTrack} start={0} />
+            <Routes>
+              <Route path="/files/*" element={<FilesPage />} />
+              <Route path="/playing" element={<PlayingPage />} />
+            </Routes>
+          </FavoritesProvider>
         </PlayerProvider>
       </MemoryRouter>,
     )

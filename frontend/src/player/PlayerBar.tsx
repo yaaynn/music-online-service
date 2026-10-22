@@ -1,8 +1,9 @@
-// 底部播放条：左侧封面与曲目信息、中部控制与进度、右侧模式/音量/队列/展开；
+// 底部播放条：左侧封面与曲目信息、中部控制与进度、右侧模式/音量/当前播放/展开；
 // 无当前曲目时不渲染任何内容（避免空底栏干扰页面）
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { coverUrl } from '../api/media'
+import { FavoriteTrackButton } from '../collection/FavoriteButtons'
 import { usePlayer } from './PlayerContext'
 import type { PlayMode } from './PlayerContext'
 // 时间显示与队列抽屉共用同一 mm:ss 格式化实现
@@ -62,6 +63,15 @@ export function PlayerBar() {
           <span className="player-title">{current.media?.title || current.name}</span>
           <span className="player-artist">{current.media?.artist || '未知歌手'}</span>
         </div>
+        {/* 当前曲目收藏开关：与歌曲行使用同一收藏上下文 */}
+        <FavoriteTrackButton
+          track={{
+            path: current.path,
+            name: current.name,
+            title: current.media?.title ?? '',
+          }}
+          className="player-favorite"
+        />
       </div>
       {/* 中部组：上层控制按钮，下层进度条与时间显示，占满剩余宽度 */}
       <div className="player-center">
@@ -120,11 +130,12 @@ export function PlayerBar() {
           defaultValue={1}
           onChange={(e) => { setVolume(Number(e.target.value)) }}
         />
-        {/* 播放列表入口：切换全局唯一的队列抽屉 */}
+        {/* 当前播放入口：切换全局唯一的队列抽屉 */}
         <button
           type="button"
           className="player-btn player-queue-btn"
-          aria-label="播放列表"
+          aria-label="当前播放"
+          title="当前播放"
           onClick={toggleQueue}
         >
           ☰

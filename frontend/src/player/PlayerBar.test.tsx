@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import type { MediaInfo } from '../api/files'
+import { FavoritesProvider } from '../collection/FavoritesContext'
 import { PlayerBar } from './PlayerBar'
 import { PlayerProvider, usePlayer } from './PlayerContext'
 import type { Track } from './PlayerContext'
@@ -29,14 +30,17 @@ function renderBar(): { player: ReturnType<typeof usePlayer> } {
   render(
     <MemoryRouter initialEntries={['/files']}>
       <PlayerProvider>
-        <Probe />
-        <PlayerBar />
-        <Routes>
-          {/* 当前所在页占位：避免未匹配路由告警 */}
-          <Route path="/files" element={null} />
-          {/* 展开目标占位：点击展开按钮后应落到这里 */}
-          <Route path="/playing" element={<p>全屏播放页占位</p>} />
-        </Routes>
+        {/* 播放条内的收藏按钮依赖收藏上下文，测试按真实布局包裹 */}
+        <FavoritesProvider>
+          <Probe />
+          <PlayerBar />
+          <Routes>
+            {/* 当前所在页占位：避免未匹配路由告警 */}
+            <Route path="/files" element={null} />
+            {/* 展开目标占位：点击展开按钮后应落到这里 */}
+            <Route path="/playing" element={<p>全屏播放页占位</p>} />
+          </Routes>
+        </FavoritesProvider>
       </PlayerProvider>
     </MemoryRouter>,
   )
@@ -71,11 +75,11 @@ describe('底部播放条', () => {
     act(() => { rp.player.play([trackA], 0) })
     // 初始面板关闭
     expect(rp.player.queueOpen).toBe(false)
-    // 点击「播放列表」→ 共享开关变为打开
-    fireEvent.click(screen.getByRole('button', { name: '播放列表' }))
+    // 点击「当前播放」→ 共享开关变为打开
+    fireEvent.click(screen.getByRole('button', { name: '当前播放' }))
     expect(rp.player.queueOpen).toBe(true)
     // 再次点击 → 关闭
-    fireEvent.click(screen.getByRole('button', { name: '播放列表' }))
+    fireEvent.click(screen.getByRole('button', { name: '当前播放' }))
     expect(rp.player.queueOpen).toBe(false)
   })
 

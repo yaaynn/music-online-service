@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { coverUrl } from '../api/media'
+import { FavoriteTrackButton } from '../collection/FavoriteButtons'
 import { usePlayer } from './PlayerContext'
 import { Lyrics } from './Lyrics'
 
@@ -61,6 +62,15 @@ export function PlayingPage() {
             <h1 className="playing-title">{current.media?.title || current.name}</h1>
             <p className="playing-artist">{current.media?.artist || '未知歌手'}</p>
             <p className="playing-album">{current.media?.album || '未知专辑'}</p>
+            {/* 当前曲目收藏开关：与播放条、曲目行共享同一收藏上下文 */}
+            <FavoriteTrackButton
+              track={{
+                path: current.path,
+                name: current.name,
+                title: current.media?.title ?? '',
+              }}
+              className="playing-favorite"
+            />
           </div>
         </div>
         {/* 歌词区：随播放进度高亮，点击同步歌词行跳转播放 */}
@@ -91,11 +101,12 @@ export function PlayingPage() {
             🎤
           </button>
         )}
-        {/* 播放列表入口：与底栏共用同一抽屉开关 */}
+        {/* 当前播放入口：与底栏共用同一抽屉开关 */}
         <button
           type="button"
-          className="playing-btn playing-queue-btn"
-          aria-label="播放列表"
+          className="playing-btn"
+          aria-label="当前播放"
+          title="当前播放"
           onClick={toggleQueue}
         >
           ☰

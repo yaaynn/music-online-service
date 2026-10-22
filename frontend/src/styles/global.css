@@ -1493,3 +1493,548 @@ a.entry-name:hover {
     margin-left: 0;
   }
 }
+
+/* ===== 歌单与收藏 ===== */
+/* 两个页面容器：与音乐库一致，不限制最大宽度，宽屏铺满 */
+.playlists-page,
+.favorites-page {
+  width: 100%;
+}
+
+/* 顶部栏：标题与操作按钮两端对齐 */
+.collections-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.collections-title {
+  margin: 0;
+  font-size: 20px;
+}
+
+/* 统计文案：数量与三类收藏计数 */
+.collections-subtitle {
+  margin: 4px 0 0;
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+
+/* 错误提示：红色文案，重试按钮紧随其后 */
+.collections-error {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--color-danger);
+}
+
+.collections-retry {
+  flex-shrink: 0;
+}
+
+.collections-loading,
+.collections-empty,
+.collections-hint {
+  color: var(--color-text-muted);
+}
+
+.collections-back {
+  display: inline-block;
+  margin-bottom: 12px;
+  color: var(--color-primary);
+  text-decoration: none;
+}
+
+.collections-back:hover {
+  text-decoration: underline;
+}
+
+/* 新建/重命名表单：输入框 + 创建/保存 + 取消 */
+.playlist-create-form {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.playlist-create-form .btn-primary {
+  padding: 8px 16px;
+}
+
+.playlist-name-input {
+  flex: 0 1 280px;
+  min-width: 160px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  outline: none;
+}
+
+.playlist-name-input:focus {
+  border-color: var(--color-primary);
+}
+
+/* 歌单列表：纵向卡片，行内分为主入口与操作区 */
+.playlist-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.playlist-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+
+.playlist-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.playlist-row-main:hover .playlist-row-name {
+  color: var(--color-primary);
+}
+
+.playlist-row-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.playlist-row-count {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+
+.playlist-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* 重命名表单替换整行内容，占满可用宽度 */
+.playlist-rename-form {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* 删除二次确认：文字提示 + 确认/取消 */
+.playlist-confirm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.playlist-confirm-text {
+  color: var(--color-danger);
+  font-size: 13px;
+}
+
+.btn-danger {
+  padding: 6px 14px;
+  border: 1px solid var(--color-danger);
+  border-radius: 6px;
+  background: var(--color-danger);
+  color: #fff;
+}
+
+.btn-danger:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* 歌单详情：曲目行 */
+.playlist-track-list {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+
+.playlist-track {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.playlist-track:last-child {
+  border-bottom: none;
+}
+
+.playlist-track:hover {
+  background: #f7f9fc;
+}
+
+/* 主按钮：序号、曲名与歌手；占满剩余宽度 */
+.playlist-track-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 0;
+  border: none;
+  background: none;
+  color: inherit;
+  text-align: left;
+}
+
+.playlist-track-index {
+  width: 24px;
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  text-align: right;
+}
+
+.playlist-track-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.playlist-track-artist {
+  flex-shrink: 0;
+  max-width: 30%;
+  overflow: hidden;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.playlist-track-remove {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-danger);
+  font-size: 12px;
+}
+
+.playlist-track-remove:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* 收藏按钮：圆形图标，未收藏为弱化色，已收藏为玫瑰红实心 */
+.favorite-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 16px;
+  line-height: 1;
+}
+
+.favorite-btn:hover {
+  color: #e2557a;
+  background: rgba(226, 85, 122, 0.1);
+}
+
+.favorite-btn-active {
+  color: #e2557a;
+}
+
+/* 添加到歌单入口：⋯ 图标按钮 */
+.add-to-playlist-btn {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 18px;
+  line-height: 1;
+}
+
+.add-to-playlist-btn:hover {
+  color: var(--color-primary);
+  background: rgba(61, 111, 224, 0.1);
+}
+
+/* 添加到歌单浮层：固定居中，位于遮罩之上 */
+.add-to-playlist-dialog {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  z-index: 61;
+  transform: translate(-50%, -50%);
+  width: min(420px, 92vw);
+  max-height: 70vh;
+  display: flex;
+  flex-direction: column;
+  padding: 18px 20px;
+  background: var(--color-surface);
+  border-radius: 10px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25);
+}
+
+.dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.dialog-close {
+  border: none;
+  background: none;
+  color: var(--color-text-muted);
+  font-size: 16px;
+}
+
+.dialog-close:hover {
+  color: var(--color-text);
+}
+
+/* 操作成功提示：绿色文案，与错误提示同一位置 */
+.dialog-success {
+  margin: 0 0 10px;
+  color: #2f8a4a;
+}
+
+.dialog-loading,
+.dialog-empty {
+  margin: 0 0 10px;
+  color: var(--color-text-muted);
+}
+
+/* 可选歌单列表：可滚动，避免歌单过多撑破浮层 */
+.add-to-playlist-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 40vh;
+  margin: 0 0 12px;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.add-to-playlist-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  color: inherit;
+  text-align: left;
+}
+
+.add-to-playlist-item:hover:enabled {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.add-to-playlist-item:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.add-to-playlist-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.add-to-playlist-count {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.add-to-playlist-footer .playlist-create-form {
+  margin-bottom: 0;
+  flex: 1;
+}
+
+.add-to-playlist-new {
+  width: 100%;
+}
+
+/* 收藏操作失败提示：右上角浮层，可手动关闭 */
+.collection-toast {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-danger);
+  border-radius: 8px;
+  color: var(--color-danger);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.12);
+}
+
+.collection-toast-close {
+  border: none;
+  background: none;
+  color: var(--color-text-muted);
+}
+
+/* 曲目行主按钮：调整为与收藏/加歌单按钮同级的按钮 */
+.library-track-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  text-align: left;
+}
+
+/* 详情头部收藏按钮：固定尺寸，不参与拉伸 */
+.library-detail-favorite {
+  flex-shrink: 0;
+}
+
+/* 收藏页曲目行 */
+.favorites-track-list {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+
+.favorites-track {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.favorites-track:last-child {
+  border-bottom: none;
+}
+
+.favorites-track:hover {
+  background: #f7f9fc;
+}
+
+.favorites-track-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+  border: none;
+  background: none;
+  color: inherit;
+  text-align: left;
+}
+
+/* 专辑/歌手收藏卡片：横向排列封面、信息、播放与收藏按钮 */
+.favorites-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.favorites-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 14px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+
+.favorites-card-cover {
+  width: 56px;
+  height: 56px;
+  flex-shrink: 0;
+  object-fit: cover;
+  border-radius: 6px;
+}
+
+/* 卡片占位沿用 56×56，避免通用占位类的自适应宽度撑高行高 */
+.favorites-card-cover.library-cover-placeholder {
+  width: 56px;
+  height: 56px;
+  font-size: 22px;
+}
+
+.favorites-artist-avatar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #eef2fa 0%, #dde5f5 100%);
+  font-size: 24px;
+}
+
+.favorites-card-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.favorites-card-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.favorites-card-sub {
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.favorites-card .btn-primary {
+  flex-shrink: 0;
+  padding: 7px 16px;
+}

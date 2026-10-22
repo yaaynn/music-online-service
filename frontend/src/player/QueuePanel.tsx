@@ -1,4 +1,4 @@
-// 播放列表面板：右侧抽屉展示当前队列，支持切歌、移除单曲与清空队列；
+// 当前播放面板：右侧抽屉展示当前队列，支持切歌、移除单曲与清空队列；
 // 打开时锁定 Tab 焦点、支持 Esc 与遮罩关闭，关闭后把焦点还给打开前的元素
 import { useEffect, useRef } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
@@ -90,17 +90,17 @@ export function QueuePanel() {
         className="queue-panel"
         role="dialog"
         aria-modal="true"
-        aria-label="播放列表"
+        aria-label="当前播放"
         onKeyDown={handlePanelKeyDown}
       >
         {/* 头部：标题与关闭按钮（打开后焦点落在此按钮上） */}
         <div className="queue-header">
-          <h2 className="queue-heading">播放列表</h2>
+          <h2 className="queue-heading">当前播放</h2>
           <button
             ref={closeRef}
             type="button"
             className="queue-close"
-            aria-label="关闭播放列表"
+            aria-label="关闭当前播放"
             onClick={closeQueue}
           >
             ✕
@@ -110,7 +110,7 @@ export function QueuePanel() {
         <p className="queue-count">共 {queue.length} 首</p>
         {/* 队列为空时不渲染列表，仅展示空态文案 */}
         {queue.length === 0 ? (
-          <p className="queue-empty">播放列表是空的</p>
+          <p className="queue-empty">当前播放列表是空的</p>
         ) : (
           <ul className="queue-list">
             {queue.map((track, i) => {

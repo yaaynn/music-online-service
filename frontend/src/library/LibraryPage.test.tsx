@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { http, HttpResponse } from 'msw'
 import type { LibraryResult } from '../api/library'
+import { FavoritesProvider } from '../collection/FavoritesContext'
 import { PlayerProvider, usePlayer } from '../player/PlayerContext'
 import { LibraryPage } from './LibraryPage'
 import { server } from '../test/msw-handlers'
@@ -66,13 +67,16 @@ function ProbePlayer() {
   return null
 }
 
-// 渲染音乐库页：MemoryRouter + PlayerProvider + 可选探针 + LibraryPage
+// 渲染音乐库页：MemoryRouter + PlayerProvider + FavoritesProvider + 可选探针 + LibraryPage
 function renderLibrary(probe = false) {
   render(
     <MemoryRouter initialEntries={['/library']}>
       <PlayerProvider>
-        {probe && <ProbePlayer />}
-        <LibraryPage />
+        {/* 曲目行与详情头部的收藏按钮依赖收藏上下文 */}
+        <FavoritesProvider>
+          {probe && <ProbePlayer />}
+          <LibraryPage />
+        </FavoritesProvider>
       </PlayerProvider>
     </MemoryRouter>,
   )

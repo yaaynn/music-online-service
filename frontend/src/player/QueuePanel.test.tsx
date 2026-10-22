@@ -1,4 +1,4 @@
-// 播放列表面板测试：开关与三种关闭方式、当前曲高亮、点击切歌、
+// 当前播放面板测试：开关与三种关闭方式、当前曲高亮、点击切歌、
 // 移除当前/非当前曲的语义、清空队列与打开后的焦点管理
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -40,7 +40,7 @@ function mainButtons(): HTMLButtonElement[] {
   return Array.from(document.querySelectorAll<HTMLButtonElement>('.queue-item-main'))
 }
 
-describe('播放列表面板', () => {
+describe('当前播放面板', () => {
   it('TestOpenAndCloseWays', async () => {
     const rp = renderPanel()
     // 初始关闭：既无对话框也无遮罩
@@ -49,12 +49,12 @@ describe('播放列表面板', () => {
     act(() => { rp.player.play([trackA, trackB], 0) })
     act(() => { rp.player.toggleQueue() })
     // 打开后：模态对话框、标题、头部与底部两处总数
-    expect(screen.getByRole('dialog', { name: '播放列表' })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: '播放列表' })).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: '当前播放' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '当前播放' })).toBeInTheDocument()
     expect(screen.getAllByText('共 2 首')).toHaveLength(2)
     const user = userEvent.setup()
     // 方式一：关闭按钮
-    await user.click(screen.getByRole('button', { name: '关闭播放列表' }))
+    await user.click(screen.getByRole('button', { name: '关闭当前播放' }))
     expect(rp.player.queueOpen).toBe(false)
     expect(screen.queryByRole('dialog')).toBeNull()
     // 方式二：点击遮罩
@@ -154,7 +154,7 @@ describe('播放列表面板', () => {
     await user.click(screen.getByRole('button', { name: '清空队列' }))
     // 队列清空：当前曲为 null、列表替换为空态文案、统计归零
     expect(rp.player.current).toBeNull()
-    expect(screen.getByText('播放列表是空的')).toBeInTheDocument()
+    expect(screen.getByText('当前播放列表是空的')).toBeInTheDocument()
     expect(document.querySelector('.queue-list')).toBeNull()
     expect(screen.getAllByText('共 0 首')).toHaveLength(2)
     // 空队列时清空按钮禁用（面板仍保持打开）
@@ -187,7 +187,7 @@ describe('播放列表面板', () => {
     const opener = screen.getByRole('button', { name: '打开列表' })
     await user.click(opener)
     // 打开后焦点落在关闭按钮
-    const closeButton = screen.getByRole('button', { name: '关闭播放列表' })
+    const closeButton = screen.getByRole('button', { name: '关闭当前播放' })
     expect(closeButton).toHaveFocus()
     // Shift+Tab 从首元素回绕到末尾（清空队列），Tab 再从末元素回到开头
     fireEvent.keyDown(closeButton, { key: 'Tab', shiftKey: true })
