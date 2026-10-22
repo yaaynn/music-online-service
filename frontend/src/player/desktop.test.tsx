@@ -1,0 +1,172 @@
+// 桌面桥接测试：Web 端零副作用、Electron 壳内推送曲目信息、进度 1s 尾随节流、
+// 同步歌词行定位，以及卸载后停止推送
+import { act, render, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MemoryRouter } from 'react-router-dom'
+import { http, HttpResponse } from 'msw'
+import type { MediaInfo } from '../api/files'
+import type { LyricsResult } from '../api/media'
+import { PlayerProvider, usePlayer } from './PlayerContext'
+import type { Track } from './PlayerContext'
+import { useDesktopBridge } from './desktop'
+import type { DesktopLyricsPayload } from './desktop'
+import { server } from '../test/msw-handlers'
+
+// 构造媒体标签：专辑与封面用固定缺省值，聚焦标题/歌手断言
+function mediaOf(title: string, artist: string): MediaInfo {
+  return { title, artist, album: '专辑A', hasCover: false }
+}
+
+// 测试曲目：对象同一性由 PlayerContext 保持
+const trackA: Track = { path: 'a.mp3', name: 'a.mp3', media: mediaOf('标题A', '歌手A') }
+
+// 桥接探针组件：只调用 hook、不渲染内容，模拟 AppLayout 内的 DesktopBridge
+function BridgeProbe() {
+  useDesktopBridge()
+  return null
+}
+
+// 渲染 PlayerProvider + 状态探针 + 桥接 hook；
+// 探针以 getter 暴露最新上下文，避免解构导致读到旧闭包
+function renderBridge(): { player: ReturnType<typeof usePlayer>; unmount: () => void } {
+  let latest: ReturnType<typeof usePlayer> | null = null
+  function Probe() {
+    latest = usePlayer()
+    return null
+  }
+  const view = render(
+    <MemoryRouter>
+      <PlayerProvider>
+        <Probe />
+        <BridgeProbe />
+      </PlayerProvider>
+    </MemoryRouter>,
+  )
+  return { get player() { return latest! }, unmount: view.unmount }
+}
+
+// 读取最后一次推送的载荷（断言辅助）
+function lastPayload(mock: ReturnType<typeof vi.fn>): DesktopLyricsPayload {
+  const calls = mock.mock.calls
+  expect(calls.length).toBeGreaterThan(0)
+  return calls[calls.length - 1][0] as DesktopLyricsPayload
+}
+
+// 推进播放进度：jsdom 不自动派发 timeupdate，手动设置 currentTime 后派发
+function advanceTo(seconds: number): void {
+  const audio = document.querySelector('audio')!
+  act(() => {
+    audio.currentTime = seconds
+    audio.dispatchEvent(new Event('timeupdate'))
+  })
+}
+
+// 安装模拟桌面桥：返回 updateLyrics 以便断言调用次数与载荷
+function installDesktop(): ReturnType<typeof vi.fn> {
+  const updateLyrics = vi.fn()
+  window.mosDesktop = {
+    isDesktop: true,
+    updateLyrics,
+    toggleLyricsWindow: vi.fn(),
+  }
+  return updateLyrics
+}
+
+describe('桌面桥接', () => {
+  afterEach(() => {
+    // 删除模拟桥，避免用例间串扰；同时恢复真实定时器
+    delete window.mosDesktop
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('TestWebDoesNotFetchOrPush', () => {
+    // Web 端：未注入 mosDesktop 时不得请求歌词，也不得挂任何推送定时器
+    vi.useFakeTimers()
+    let lyricRequests = 0
+    server.use(
+      http.get('*/api/media/lyrics', () => {
+        lyricRequests += 1
+        return HttpResponse.json({ synced: false, source: 'none', lines: [] })
+      }),
+    )
+    const rp = renderBridge()
+    act(() => { rp.player.play([trackA], 0) })
+    advanceTo(3)
+    // 推进足够长的虚拟时间：若桥接在 Web 端启动定时器，会在此间产生请求
+    act(() => { vi.advanceTimersByTime(2000) })
+    expect(lyricRequests).toBe(0)
+    // 页面保持正常，无播放错误提示
+    expect(document.querySelector('.player-error')).toBeNull()
+  })
+
+  it('TestDesktopPushesAndThrottlesPosition', async () => {
+    const updateLyrics = installDesktop()
+    const rp = renderBridge()
+    // 挂载即推送一次空字段，供桌面歌词窗清屏
+    expect(updateLyrics).toHaveBeenCalledTimes(1)
+    expect(lastPayload(updateLyrics).title).toBe('')
+
+    // 播放曲目：立即推送，载荷含正确的曲名/歌手与播放态
+    act(() => { rp.player.play([trackA], 0) })
+    const first = lastPayload(updateLyrics)
+    expect(first.title).toBe('标题A')
+    expect(first.artist).toBe('歌手A')
+    expect(first.playing).toBe(true)
+
+    // 等歌词请求（默认无歌词）落定后再切换假定时器，避免网络时序干扰
+    await waitFor(() => expect(updateLyrics).toHaveBeenCalled())
+    await act(async () => {
+      await new Promise((resolve) => { setTimeout(resolve, 20) })
+    })
+
+    // 进度节流：1s 窗口内多次 position 变化只额外推送一次（尾随最新值）
+    vi.useFakeTimers()
+    const before = updateLyrics.mock.calls.length
+    advanceTo(1)
+    act(() => { vi.advanceTimersByTime(600) })
+    advanceTo(2)
+    expect(updateLyrics.mock.calls.length).toBe(before)
+    act(() => { vi.advanceTimersByTime(400) })
+    expect(updateLyrics.mock.calls.length).toBe(before + 1)
+    expect(lastPayload(updateLyrics).position).toBe(2)
+
+    // 卸载后不再推送：先安排一次待执行推送，再卸载，推进时间后调用次数保持不变
+    advanceTo(3)
+    rp.unmount()
+    act(() => { vi.advanceTimersByTime(3000) })
+    expect(updateLyrics.mock.calls.length).toBe(before + 1)
+  })
+
+  it('TestDesktopSendsSyncedLyricLines', async () => {
+    // 同步歌词两行：验证“最后一个 time <= position”的二分规则
+    const lyrics: LyricsResult = {
+      synced: true,
+      source: 'lrc',
+      lines: [
+        { time: 5, text: '第一句' },
+        { time: 15, text: '第二句' },
+      ],
+    }
+    server.use(
+      http.get('*/api/media/lyrics', () => HttpResponse.json(lyrics)),
+    )
+    const updateLyrics = installDesktop()
+    const rp = renderBridge()
+    act(() => { rp.player.play([trackA], 0) })
+
+    // 歌词返回后补推：position 0 早于首行 → 当前行空、下一行为首行
+    await waitFor(() => {
+      expect(lastPayload(updateLyrics).nextLyric).toBe('第一句')
+    })
+    expect(lastPayload(updateLyrics).currentLyric).toBe('')
+
+    // 跳转到第二行之后：满 1s 推送，当前行为第二句、下一行为空
+    vi.useFakeTimers()
+    act(() => { rp.player.seek(20) })
+    act(() => { vi.advanceTimersByTime(1000) })
+    const payload = lastPayload(updateLyrics)
+    expect(payload.currentLyric).toBe('第二句')
+    expect(payload.nextLyric).toBe('')
+  })
+})

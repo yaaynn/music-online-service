@@ -5,6 +5,7 @@ import { useAuth } from '../auth/AuthContext'
 import { PlayerProvider, usePlayer } from '../player/PlayerContext'
 import { PlayerBar } from '../player/PlayerBar'
 import { QueuePanel } from '../player/QueuePanel'
+import { useDesktopBridge } from '../player/desktop'
 
 // 侧栏入参：用户与登出动作由 AppLayout 传入，避免侧栏直接依赖认证上下文
 interface SidebarProps {
@@ -44,6 +45,13 @@ function Sidebar({ user, logout }: SidebarProps) {
   )
 }
 
+// 桌面桥接占位组件：只调用桥接 hook，不渲染任何内容；
+// Web 端 hook 内部直接空转，不产生请求或定时器
+function DesktopBridge() {
+  useDesktopBridge()
+  return null
+}
+
 export function AppLayout() {
   const { user, logout } = useAuth()
   return (
@@ -58,6 +66,8 @@ export function AppLayout() {
         </main>
         {/* 底部播放条：无播放内容时内部自行不渲染 */}
         <PlayerBar />
+        {/* 桌面桥接：仅 Electron 壳内向主进程推送曲目/歌词，Web 端无任何行为 */}
+        <DesktopBridge />
         {/* 播放列表抽屉：全应用唯一实例，由底栏与全屏播放页的按钮共同控制 */}
         <QueuePanel />
       </div>
