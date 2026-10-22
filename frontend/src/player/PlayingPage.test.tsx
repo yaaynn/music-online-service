@@ -10,6 +10,7 @@ import { FilesPage } from '../files/FilesPage'
 import { PlayerProvider, usePlayer } from './PlayerContext'
 import type { Track } from './PlayerContext'
 import { PlayingPage } from './PlayingPage'
+import { QueuePanel } from './QueuePanel'
 
 // 构造标签信息（用于验证标题/歌手/专辑字段的展示）
 function mediaOf(title: string, artist: string, album: string): MediaInfo {
@@ -33,13 +34,15 @@ function Seeder({ tracks, start }: { tracks: Track[]; start: number }) {
   return null
 }
 
-// 在内存路由 + 播放器上下文中渲染全屏播放页；tracks 为空表示不构造当前曲目
+// 在内存路由 + 播放器上下文中渲染全屏播放页；tracks 为空表示不构造当前曲目；
+// 同时挂载队列抽屉，验证本页入口与共享开关联动（关闭时不渲染任何内容）
 function renderPage(tracks?: Track[], start = 0): void {
   render(
     <MemoryRouter initialEntries={['/playing']}>
       <PlayerProvider>
         {tracks !== undefined && <Seeder tracks={tracks} start={start} />}
         <PlayingPage />
+        <QueuePanel />
       </PlayerProvider>
     </MemoryRouter>,
   )
@@ -100,6 +103,16 @@ describe('全屏播放页', () => {
     // 上一首 → 回到 A
     await user.click(screen.getByRole('button', { name: '上一首' }))
     expect(screen.getByText('标题A')).toBeInTheDocument()
+  })
+
+  it('TestQueueButtonOpensPanel', async () => {
+    renderPage(singleTrack)
+    // 初始抽屉关闭：不存在对话框
+    expect(screen.queryByRole('dialog')).toBeNull()
+    const user = userEvent.setup()
+    // 点击本页「播放列表」按钮 → 打开共享抽屉
+    await user.click(screen.getByRole('button', { name: '播放列表' }))
+    expect(screen.getByRole('dialog', { name: '播放列表' })).toBeInTheDocument()
   })
 
   it('TestBackButtonReturns', async () => {

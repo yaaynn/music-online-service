@@ -3,6 +3,7 @@
 // 调用记录通过 vi.spyOn 包裹桩获得；属性赋值（src/currentTime）直接读元素属性断言
 import { act, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MemoryRouter } from 'react-router-dom'
 import { downloadUrl } from '../api/files'
 import type { MediaInfo } from '../api/files'
 import { streamUrl } from '../api/media'
@@ -33,7 +34,8 @@ function presetSaved(data: unknown): void {
 
 // 渲染 PlayerProvider + 探针：探针在每次渲染时把最新上下文值写入 latest，
 // 测试经返回对象的 player getter 读取（注意：不可解构，否则 getter 只求值一次、读到旧闭包）；
-// withBar 为 true 时额外挂载底部播放条，便于断播控按钮的无障碍文案
+// withBar 为 true 时额外挂载底部播放条，便于断播控按钮的无障碍文案；
+// PlayerBar 内部使用 useNavigate，故统一包一层 MemoryRouter 提供路由上下文
 function renderPlayer(withBar = false): { player: ReturnType<typeof usePlayer> } {
   let latest: ReturnType<typeof usePlayer> | null = null
   function Probe() {
@@ -42,10 +44,12 @@ function renderPlayer(withBar = false): { player: ReturnType<typeof usePlayer> }
     return null
   }
   render(
-    <PlayerProvider>
-      <Probe />
-      {withBar && <PlayerBar />}
-    </PlayerProvider>,
+    <MemoryRouter>
+      <PlayerProvider>
+        <Probe />
+        {withBar && <PlayerBar />}
+      </PlayerProvider>
+    </MemoryRouter>,
   )
   return { get player() { return latest! } }
 }

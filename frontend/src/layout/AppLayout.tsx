@@ -1,9 +1,10 @@
-// 主布局：左侧导航栏（品牌、文件/回收站/正在播放入口、当前用户与登出）+ 右侧内容区 + 底部播放条；
+// 主布局：左侧导航栏（品牌、文件/回收站/正在播放入口、当前用户与登出）+ 右侧内容区 + 底部播放条 + 播放列表抽屉；
 // 播放器 Provider 包住整个布局，让各页面与底栏共享同一播放器实例
 import { NavLink, Outlet } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { PlayerProvider, usePlayer } from '../player/PlayerContext'
 import { PlayerBar } from '../player/PlayerBar'
+import { QueuePanel } from '../player/QueuePanel'
 
 // 侧栏入参：用户与登出动作由 AppLayout 传入，避免侧栏直接依赖认证上下文
 interface SidebarProps {
@@ -55,6 +56,8 @@ export function AppLayout() {
         </main>
         {/* 底部播放条：无播放内容时内部自行不渲染 */}
         <PlayerBar />
+        {/* 播放列表抽屉：全应用唯一实例，由底栏与全屏播放页的按钮共同控制 */}
+        <QueuePanel />
       </div>
     </PlayerProvider>
   )

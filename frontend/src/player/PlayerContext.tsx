@@ -26,6 +26,12 @@ interface PlayerContextValue {
   position: number
   duration: number
   playError: Track | null
+  // 播放列表面板是否展开：仅内存状态，不持久化
+  queueOpen: boolean
+  // 打开/关闭播放列表面板（同一入口切换）
+  toggleQueue(): void
+  // 关闭播放列表面板（遮罩点击、关闭按钮、Esc 共用）
+  closeQueue(): void
   play(tracks: Track[], start: number): void
   toggle(): void
   next(): void
@@ -144,6 +150,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const [position, setPosition] = useState(restored.position)
   const [duration, setDuration] = useState(0)
   const [playError, setPlayError] = useState<Track | null>(null)
+  // 播放列表面板开关：只存在于内存，刷新后恢复为关闭（不属于持久化快照）
+  const [queueOpen, setQueueOpen] = useState(false)
 
   // 最新状态快照：供 1s 节流的定时器回调读取（渲染期同步，保证回调拿到最新值）
   const snapshotRef = useRef<PersistedState>(restored)
@@ -283,6 +291,16 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     setPlayError(null)
   }, [])
 
+  // 切换播放列表面板：底栏与全屏播放页共用同一开关
+  const toggleQueue = useCallback(() => {
+    setQueueOpen((open) => !open)
+  }, [])
+
+  // 关闭播放列表面板：供遮罩、关闭按钮与 Esc 复用（可重复调用，幂等）
+  const closeQueue = useCallback(() => {
+    setQueueOpen(false)
+  }, [])
+
   // 绑定 audio 元素事件：timeupdate 同步进度；ended 自动切下一首（顺序队尾由 next 就地停止）；
   // error 记录出错曲目（播放失败提示由下方 UI 渲染）
   useEffect(() => {
@@ -369,12 +387,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   // 上下文值随相关状态变化重建
   const value = useMemo<PlayerContextValue>(() => ({
-    queue, current, playing, mode, position, duration, playError,
+    queue, current, playing, mode, position, duration, playError, queueOpen,
     play, toggle, next, prev, setMode, seek, setVolume, dismissError,
-    removeAt, clearQueue,
-  }), [queue, current, playing, mode, position, duration, playError,
+    removeAt, clearQueue, toggleQueue, closeQueue,
+  }), [queue, current, playing, mode, position, duration, playError, queueOpen,
     play, toggle, next, prev, setMode, seek, setVolume, dismissError,
-    removeAt, clearQueue])
+    removeAt, clearQueue, toggleQueue, closeQueue])
 
   return (
     <PlayerContext.Provider value={value}>

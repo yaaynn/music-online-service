@@ -1,0 +1,202 @@
+// 播放列表面板测试：开关与三种关闭方式、当前曲高亮、点击切歌、
+// 移除当前/非当前曲的语义、清空队列与打开后的焦点管理
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, it } from 'vitest'
+import type { MediaInfo } from '../api/files'
+import { PlayerProvider, usePlayer } from './PlayerContext'
+import type { Track } from './PlayerContext'
+import { QueuePanel } from './QueuePanel'
+
+// 构造标签信息（专辑/封面缺省为零值）
+function mediaOf(title: string, artist: string): MediaInfo {
+  return { title, artist, album: '', hasCover: false }
+}
+
+// 三首测试曲目：覆盖切歌、当前曲移除与队列收缩等场景
+const trackA: Track = { path: 'a.mp3', name: 'a.mp3', media: mediaOf('标题A', '歌手A') }
+const trackB: Track = { path: 'b.mp3', name: 'b.mp3', media: mediaOf('标题B', '歌手B') }
+const trackC: Track = { path: 'c.mp3', name: 'c.mp3', media: mediaOf('标题C', '歌手C') }
+
+// 渲染 PlayerProvider + 探针 + 队列抽屉；player getter 每次访问读取最新上下文（不可解构）
+function renderPanel(): { player: ReturnType<typeof usePlayer> } {
+  let latest: ReturnType<typeof usePlayer> | null = null
+  function Probe() {
+    const player = usePlayer()
+    latest = player
+    return null
+  }
+  render(
+    <PlayerProvider>
+      <Probe />
+      <QueuePanel />
+    </PlayerProvider>,
+  )
+  return { get player() { return latest! } }
+}
+
+// 读取列表项主按钮（按 DOM 顺序），供高亮与序号断言使用
+function mainButtons(): HTMLButtonElement[] {
+  return Array.from(document.querySelectorAll<HTMLButtonElement>('.queue-item-main'))
+}
+
+describe('播放列表面板', () => {
+  it('TestOpenAndCloseWays', async () => {
+    const rp = renderPanel()
+    // 初始关闭：既无对话框也无遮罩
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.querySelector('.queue-backdrop')).toBeNull()
+    act(() => { rp.player.play([trackA, trackB], 0) })
+    act(() => { rp.player.toggleQueue() })
+    // 打开后：模态对话框、标题、头部与底部两处总数
+    expect(screen.getByRole('dialog', { name: '播放列表' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '播放列表' })).toBeInTheDocument()
+    expect(screen.getAllByText('共 2 首')).toHaveLength(2)
+    const user = userEvent.setup()
+    // 方式一：关闭按钮
+    await user.click(screen.getByRole('button', { name: '关闭播放列表' }))
+    expect(rp.player.queueOpen).toBe(false)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    // 方式二：点击遮罩
+    act(() => { rp.player.toggleQueue() })
+    fireEvent.click(document.querySelector('.queue-backdrop')!)
+    expect(rp.player.queueOpen).toBe(false)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    // 方式三：Esc（监听挂在 document 上）
+    act(() => { rp.player.toggleQueue() })
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(rp.player.queueOpen).toBe(false)
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('TestCurrentHighlightAndIndex', () => {
+    const rp = renderPanel()
+    act(() => { rp.player.play([trackA, trackB, trackC], 1) })
+    act(() => { rp.player.toggleQueue() })
+    const items = document.querySelectorAll('.queue-item')
+    expect(items).toHaveLength(3)
+    // 仅当前项带高亮类与 aria-current
+    expect(items[1]).toHaveClass('queue-item-current')
+    expect(items[0]).not.toHaveClass('queue-item-current')
+    expect(items[2]).not.toHaveClass('queue-item-current')
+    const mains = mainButtons()
+    expect(mains[1]).toHaveAttribute('aria-current', 'true')
+    expect(mains[0]).not.toHaveAttribute('aria-current')
+    expect(mains[2]).not.toHaveAttribute('aria-current')
+    // 播放中当前项的序号显示 ▶，其余显示下标 +1
+    expect(mains[1].querySelector('.queue-index')?.textContent).toBe('▶')
+    expect(mains[0].querySelector('.queue-index')?.textContent).toBe('1')
+    expect(mains[2].querySelector('.queue-index')?.textContent).toBe('3')
+    // 时长未知时一律占位；当前曲拿到时长后格式化为 mm:ss
+    expect(mains[0].querySelector('.queue-duration')?.textContent).toBe('--:--')
+    const audio = document.querySelector('audio')!
+    Object.defineProperty(audio, 'duration', { value: 125, configurable: true })
+    act(() => { audio.dispatchEvent(new Event('timeupdate')) })
+    expect(mains[1].querySelector('.queue-duration')?.textContent).toBe('02:05')
+    expect(mains[0].querySelector('.queue-duration')?.textContent).toBe('--:--')
+  })
+
+  it('TestClickItemSwitchesTrack', async () => {
+    const rp = renderPanel()
+    act(() => { rp.player.play([trackA, trackB], 0) })
+    act(() => { rp.player.toggleQueue() })
+    const user = userEvent.setup()
+    // 点击非当前项 → 当前曲切换并自动播放
+    await user.click(mainButtons()[1])
+    expect(rp.player.current).toBe(trackB)
+    expect(rp.player.playing).toBe(true)
+    // 新当前项获得高亮与 ▶
+    expect(mainButtons()[1]).toHaveAttribute('aria-current', 'true')
+    expect(mainButtons()[0]).not.toHaveAttribute('aria-current')
+  })
+
+  it('TestRemoveCurrentFallsBackToNext', async () => {
+    const rp = renderPanel()
+    act(() => { rp.player.play([trackA, trackB], 0) })
+    act(() => { rp.player.toggleQueue() })
+    const user = userEvent.setup()
+    // 移除当前曲 A → 新队列同位置回落到 B 并自动播放
+    await user.click(screen.getByRole('button', { name: '移除 标题A' }))
+    expect(rp.player.queue.map((t) => t.path)).toEqual(['b.mp3'])
+    expect(rp.player.current).toBe(trackB)
+    expect(rp.player.playing).toBe(true)
+  })
+
+  it('TestRemoveCurrentTailFallsBackToPrevious', async () => {
+    const rp = renderPanel()
+    act(() => { rp.player.play([trackA, trackB], 1) })
+    act(() => { rp.player.toggleQueue() })
+    const user = userEvent.setup()
+    // 当前为队尾 B：移除后回落到新队尾 A
+    await user.click(screen.getByRole('button', { name: '移除 标题B' }))
+    expect(rp.player.queue.map((t) => t.path)).toEqual(['a.mp3'])
+    expect(rp.player.current).toBe(trackA)
+    expect(rp.player.playing).toBe(true)
+  })
+
+  it('TestRemoveOtherKeepsCurrent', async () => {
+    const rp = renderPanel()
+    act(() => { rp.player.play([trackA, trackB], 0) })
+    act(() => { rp.player.toggleQueue() })
+    const user = userEvent.setup()
+    // 当前为 A：移除其后的 B，队列只剩 A 且当前曲不变
+    await user.click(screen.getByRole('button', { name: '移除 标题B' }))
+    expect(rp.player.queue.map((t) => t.path)).toEqual(['a.mp3'])
+    expect(rp.player.current).toBe(trackA)
+    expect(rp.player.playing).toBe(true)
+  })
+
+  it('TestClearQueueShowsEmptyState', async () => {
+    const rp = renderPanel()
+    act(() => { rp.player.play([trackA, trackB], 0) })
+    act(() => { rp.player.toggleQueue() })
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '清空队列' }))
+    // 队列清空：当前曲为 null、列表替换为空态文案、统计归零
+    expect(rp.player.current).toBeNull()
+    expect(screen.getByText('播放列表是空的')).toBeInTheDocument()
+    expect(document.querySelector('.queue-list')).toBeNull()
+    expect(screen.getAllByText('共 0 首')).toHaveLength(2)
+    // 空队列时清空按钮禁用（面板仍保持打开）
+    expect(screen.getByRole('button', { name: '清空队列' })).toBeDisabled()
+  })
+
+  it('TestFocusOnCloseAndTrap', async () => {
+    let latest: ReturnType<typeof usePlayer> | null = null
+    function Probe() {
+      const player = usePlayer()
+      latest = player
+      return null
+    }
+    // 外部触发按钮：验证关闭后焦点恢复到打开前的元素
+    function Opener() {
+      const { toggleQueue } = usePlayer()
+      return (
+        <button type="button" onClick={toggleQueue}>打开列表</button>
+      )
+    }
+    render(
+      <PlayerProvider>
+        <Probe />
+        <Opener />
+        <QueuePanel />
+      </PlayerProvider>,
+    )
+    act(() => { latest!.play([trackA, trackB], 0) })
+    const user = userEvent.setup()
+    const opener = screen.getByRole('button', { name: '打开列表' })
+    await user.click(opener)
+    // 打开后焦点落在关闭按钮
+    const closeButton = screen.getByRole('button', { name: '关闭播放列表' })
+    expect(closeButton).toHaveFocus()
+    // Shift+Tab 从首元素回绕到末尾（清空队列），Tab 再从末元素回到开头
+    fireEvent.keyDown(closeButton, { key: 'Tab', shiftKey: true })
+    const clearButton = screen.getByRole('button', { name: '清空队列' })
+    expect(clearButton).toHaveFocus()
+    fireEvent.keyDown(clearButton, { key: 'Tab' })
+    expect(closeButton).toHaveFocus()
+    // 关闭后焦点恢复到打开它的按钮
+    await user.click(closeButton)
+    expect(opener).toHaveFocus()
+  })
+})
