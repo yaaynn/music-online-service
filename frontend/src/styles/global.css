@@ -9,6 +9,7 @@
   --color-danger: #d94848;         /* 错误/危险色 */
   --color-border: #e3e6eb;         /* 边框色 */
   --sidebar-width: 200px;          /* 侧栏宽度 */
+  --player-height: 84px;           /* 固定播放条高度（底部预留/错误条/播放页统一引用） */
   --player-bg: #ffffff;            /* 底部播放条背景 */
   --playing-bg: #121212;           /* 全屏播放页沉浸式背景 */
   --playing-text: #f2f2f2;         /* 播放页主文本色 */
@@ -187,8 +188,8 @@ input {
   flex: 1;
   min-width: 0;
   padding: 20px;
-  /* 底部为固定播放条预留空间 */
-  padding-bottom: 84px;
+  /* 底部为固定播放条预留空间，与播放条实际高度共用同一变量 */
+  padding-bottom: var(--player-height);
 }
 
 /* ===== 回收站页 ===== */
@@ -374,6 +375,8 @@ a.entry-name:hover {
   display: flex;
   align-items: center;
   gap: 16px;
+  /* 固定高度与 --player-height 一致，避免播放页底部出现缝隙 */
+  height: var(--player-height);
   padding: 10px 16px;
   background: var(--player-bg);
   border-top: 1px solid var(--color-border);
@@ -495,13 +498,25 @@ a.entry-name:hover {
   flex-shrink: 0;
 }
 
+/* 窄屏播放条：隐藏音量条并放开信息区固定宽度，优先保证进度条与时间可用 */
+@media (max-width: 900px) {
+  .player-volume {
+    display: none;
+  }
+
+  .player-meta {
+    width: auto;
+    max-width: 120px;
+  }
+}
+
 /* ===== 全屏播放页（深色沉浸式） ===== */
-/* 用负 margin 抵消 .app-main 的 20px 内边距与底部 84px 预留，铺满整个主内容区 */
+/* 用负 margin 抵消 .app-main 的 20px 内边距与播放条预留高度，铺满整个主内容区 */
 .playing-page {
-  margin: -20px -20px -84px;
+  margin: -20px -20px calc(-1 * var(--player-height));
   /* 底部额外留白，避免内容被固定播放条遮挡 */
-  padding: 16px 24px 100px;
-  min-height: calc(100vh - 84px);
+  padding: 16px 24px calc(var(--player-height) + 16px);
+  min-height: calc(100vh - var(--player-height));
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -628,8 +643,8 @@ a.entry-name:hover {
 
 /* 空状态：无当前曲目时沿用深色底，避免与沉浸式页面割裂 */
 .playing-empty {
-  margin: -20px -20px -84px;
-  min-height: calc(100vh - 84px);
+  margin: -20px -20px calc(-1 * var(--player-height));
+  min-height: calc(100vh - var(--player-height));
   padding: 40px;
   display: flex;
   flex-direction: column;
@@ -665,6 +680,12 @@ a.entry-name:hover {
 
   .playing-cover {
     width: min(260px, 60vw);
+  }
+
+  /* 内层歌词随外层同步收紧，避免末尾内容被裁掉无法滚动 */
+  .lyrics-scroll,
+  .lyrics-static {
+    max-height: 40vh;
   }
 }
 
@@ -858,6 +879,16 @@ a.entry-name:hover {
   color: var(--color-text-muted);
 }
 
+/* 歌手名允许收缩并省略，避免长名称挤压标题与移除按钮 */
+.queue-artist {
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 30%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .queue-duration {
   font-variant-numeric: tabular-nums;
 }
@@ -910,7 +941,7 @@ a.entry-name:hover {
   position: fixed;
   left: var(--sidebar-width);
   right: 0;
-  bottom: 84px;
+  bottom: var(--player-height);
   z-index: 30;
   display: flex;
   align-items: center;
