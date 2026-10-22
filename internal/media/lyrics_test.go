@@ -147,6 +147,38 @@ func TestParseLRCText(t *testing.T) {
 	})
 }
 
+// TestParseLRCTextSkipsMetadata 验证纯文本分支同样过滤元信息行：
+// [ar:][ti:][al:][by:][offset:] 及其他 [...] 开头行不得混入歌词。
+func TestParseLRCTextSkipsMetadata(t *testing.T) {
+	text := "[ar:歌手]\n[ti:标题]\n[al:专辑]\n[by:制作者]\n[offset:500]\n" +
+		"[Chorus]\n第一行\n\n第二行\n"
+
+	lines, synced := ParseLRC(text)
+	if synced {
+		t.Fatal("无时间标签的文本 synced 应为 false")
+	}
+	assertLines(t, lines, []LyricLine{
+		{Time: 0, Text: "第一行"},
+		{Time: 0, Text: "第二行"},
+	})
+}
+
+// TestParseLRCSkipsEmptyTimedText 验证有标签但无文本的行按空行过滤：
+// [00:01.00] 与仅含空白的文本行都不返回，其余时间行正常保留。
+func TestParseLRCSkipsEmptyTimedText(t *testing.T) {
+	text := "[00:01.00]\n[00:02.00]B\n[00:03.00]   \n[00:04.00][00:05.00]C"
+
+	lines, synced := ParseLRC(text)
+	if !synced {
+		t.Fatal("存在时间标签时 synced 应为 true")
+	}
+	assertLines(t, lines, []LyricLine{
+		{Time: 2, Text: "B"},
+		{Time: 4, Text: "C"},
+		{Time: 5, Text: "C"},
+	})
+}
+
 // ---------- 歌词来源与接口测试 ----------
 
 // TestLyricsLRCPriority 验证同名 .lrc 优先于内嵌歌词。
@@ -212,15 +244,37 @@ func TestLyricsNone(t *testing.T) {
 	}
 }
 
+// TestLyricsEmptyLRCPriority 固化空 .lrc 的优先级行为：
+// 同名 .lrc 存在但无内容时仍视为 lrc 来源，不回退内嵌歌词，返回空行数组。
+func TestLyricsEmptyLRCPriority(t *testing.T) {
+	root := t.TempDir()
+	writeMP3(t, root, "song.mp3", buildMP3WithLyrics("[00:09.00]inner"))
+	writeFileBytes(t, root, "song.lrc", []byte{})
+
+	got, err := NewCachedTagger(t.TempDir()).Lyrics(filepath.Join(root, "song.mp3"))
+	if err != nil {
+		t.Fatalf("读取歌词失败: %v", err)
+	}
+	if got.Source != "lrc" || got.Synced {
+		t.Fatalf("空 .lrc 应为 lrc 来源且 synced=false，实际 source=%q synced=%v", got.Source, got.Synced)
+	}
+	if got.Lines == nil || len(got.Lines) != 0 {
+		t.Fatalf("空 .lrc 应返回空数组，实际 %+v", got.Lines)
+	}
+}
+
 // TestLyricsEncoding 验证 .lrc 的 UTF-8 BOM / UTF-16 LE/BE BOM 解码。
 func TestLyricsEncoding(t *testing.T) {
 	cases := []struct {
 		name string
 		data []byte
+		want string
 	}{
-		{"utf8-bom", append([]byte{0xEF, 0xBB, 0xBF}, []byte("[00:01.00]你好")...)},
-		{"utf16-le", utf16LEBytes("[00:01.00]你好")},
-		{"utf16-be", utf16BEBytes("[00:01.00]你好")},
+		{"utf8-bom", append([]byte{0xEF, 0xBB, 0xBF}, []byte("[00:01.00]你好")...), "你好"},
+		{"utf16-le", utf16LEBytes("[00:01.00]你好"), "你好"},
+		{"utf16-be", utf16BEBytes("[00:01.00]你好"), "你好"},
+		// 代理对（emoji）+ 末尾奇数单字节：utf16.Decode 合并代理对，末尾残缺字节忽略
+		{"utf16-le-surrogate-odd", append(utf16LEBytes("[00:01.00]😀"), 0x00), "😀"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -235,7 +289,7 @@ func TestLyricsEncoding(t *testing.T) {
 			if got.Source != "lrc" {
 				t.Fatalf("source 应为 lrc，实际 %q", got.Source)
 			}
-			assertLines(t, got.Lines, []LyricLine{{Time: 1, Text: "你好"}})
+			assertLines(t, got.Lines, []LyricLine{{Time: 1, Text: tc.want}})
 		})
 	}
 }

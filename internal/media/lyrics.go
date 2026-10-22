@@ -43,7 +43,9 @@ var lrcOffsetRe = regexp.MustCompile(`(?i)^offset:\s*([+-]?\d+)$`)
 //   - 支持 [mm:ss]、[mm:ss.xx]、[mm:ss:xx]，一行多个时间标签时该行复制到每个时间点；
 //   - [offset:+/-毫秒] 对全部行做整体平移，结果小于 0 时钳为 0；
 //   - [ar:][ti:][al:][by:] 等元信息行、以及存在时间轴时不含时间标签的普通行均忽略；
-//   - 全文件没有任何时间标签时按纯文本处理：逐行 trim、空行跳过、synced=false、time=0；
+//   - 全文件没有任何时间标签时按纯文本处理：逐行 trim、空行与 [...] 开头的元信息行跳过、
+//     synced=false、time=0；
+//   - 有标签但文本为空的歌词行不返回（按"空行不返回"处理）；
 //   - 最终按 time 升序稳定排序（相同时间保持原行出现顺序）。
 func ParseLRC(text string) ([]LyricLine, bool) {
 	// 去掉可能残留的 UTF-8 BOM，避免首个标签被 BOM 破坏
@@ -73,9 +75,14 @@ func ParseLRC(text string) ([]LyricLine, bool) {
 		}
 		for _, tag := range tags {
 			if t, ok := parseTimeTag(tag); ok {
-				// 同一行的多个时间标签按出现顺序各生成一条，文本相同
-				raws = append(raws, rawLine{time: t, text: strings.TrimSpace(rest)})
+				// 时间标签存在即视为有同步歌词，即使该行没有可显示的文本
 				hasTime = true
+				text := strings.TrimSpace(rest)
+				if text == "" {
+					continue // 有标签但无文本的行按空行处理，不返回
+				}
+				// 同一行的多个时间标签按出现顺序各生成一条，文本相同
+				raws = append(raws, rawLine{time: t, text: text})
 				continue
 			}
 			// [offset:...] 是全局设置，后出现者覆盖先出现者
@@ -107,9 +114,29 @@ func ParseLRC(text string) ([]LyricLine, bool) {
 		if line == "" {
 			continue // 空行不返回
 		}
+		// 与时间轴分支同一口径：[...] 开头的元信息/注释行不是歌词正文
+		if isMetadataLine(line) {
+			continue
+		}
 		lines = append(lines, LyricLine{Time: 0, Text: line})
 	}
 	return lines, false
+}
+
+// isMetadataLine 判断一行是否属于元信息/注释行：
+// 以 [...] 标签开头且所有标签都不是时间标签（如 [ar:]、[ti:]、[offset:]、[Chorus]）。
+// 时间轴分支与纯文本分支共用该口径，避免元信息混进歌词。
+func isMetadataLine(line string) bool {
+	tags, _ := parseLeadingTags(line)
+	if len(tags) == 0 {
+		return false
+	}
+	for _, tag := range tags {
+		if _, ok := parseTimeTag(tag); ok {
+			return false
+		}
+	}
+	return true
 }
 
 // parseLeadingTags 提取一行开头连续的 [..] 标签内容，并返回标签之后的剩余文本。
@@ -208,7 +235,8 @@ func noLyrics() LyricsResult {
 
 // readLRCFile 读取与音频同目录同名的 .lrc 并解析：
 // 文件不存在/不可读/是目录时返回 ok=false（调用方可继续尝试内嵌来源）。
-// absPath 已由 pathsafe.Resolve 校验在存储根内，同名派生路径不会借 ".." 越界。
+// absPath 已由 pathsafe.Resolve 校验在存储根内，同名派生路径不会借 ".." 越界；
+// 但符号链接可能指向存储根外——此行为与既有 stream/cover 一致，本接口不额外处理。
 func readLRCFile(absPath string) (LyricsResult, bool) {
 	lrcPath := strings.TrimSuffix(absPath, filepath.Ext(absPath)) + ".lrc"
 	data, err := os.ReadFile(lrcPath)
