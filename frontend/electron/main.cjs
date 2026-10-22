@@ -1,7 +1,7 @@
 // Electron 主进程：创建加载后端页面的桌面窗口，并提供托盘常驻、单实例、
 // 窗口尺寸记忆、安全导航限制与歌词桥接 IPC（桌面歌词窗本身由任务 10 实现）
 const path = require('node:path')
-const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, dialog, screen } = require('electron')
+const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, screen } = require('electron')
 const { loadSettings, updateSettings } = require('./settings.cjs')
 
 // 后端服务地址：默认本地 8080，可用环境变量 MOS_SERVER 覆盖（开发与局域网部署共用）
@@ -23,8 +23,6 @@ let isQuitting = false
 let lastLyricsPayload = null
 // 窗口尺寸写盘定时器句柄
 let boundsTimer = null
-// 连接失败提示是否已弹出：避免重试/重复加载时反复弹窗
-let loadErrorShown = false
 
 // 判断目标 URL 是否与服务器同源（协议 + 主机 + 端口）；解析失败一律视为不同源
 function isSameOrigin(targetUrl) {
@@ -139,16 +137,12 @@ function createWindow() {
   mainWindow.on('move', scheduleBoundsSave)
 
   // 加载后端服务（后端同源托管前端构建产物）；
-  // 后端未启动时 loadURL 会 reject，必须捕获，否则产生未处理的 Promise 拒绝
+  // 后端未启动时 loadURL 会 reject，必须捕获，否则产生未处理的 Promise 拒绝。
+  // 这里只写日志、不弹阻塞式对话框，避免后端不可用时卡住启动流程。
   mainWindow.loadURL(SERVER_URL).catch((error) => {
+    // ERR_ABORTED 来自退出或重新加载时的正常中断，不属于故障，直接忽略
+    if (error.code === 'ERR_ABORTED') return
     console.error(`无法连接音乐服务（${SERVER_URL}）：${error.message}`)
-    if (!loadErrorShown) {
-      loadErrorShown = true
-      dialog.showErrorBox(
-        '无法连接音乐服务',
-        `请确认后端已启动并可访问：${SERVER_URL}\n\n${error.message}`,
-      )
-    }
   })
 }
 
