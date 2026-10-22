@@ -96,11 +96,21 @@ describe('桌面桥接', () => {
     // 推进足够长的虚拟时间：若桥接在 Web 端启动定时器，会在此间产生请求
     act(() => { vi.advanceTimersByTime(2000) })
     expect(lyricRequests).toBe(0)
+    // 未注入桌面 API：桥接根本没有可调用的推送入口
+    expect(window.mosDesktop).toBeUndefined()
     // 页面保持正常，无播放错误提示
     expect(document.querySelector('.player-error')).toBeNull()
   })
 
   it('TestDesktopPushesAndThrottlesPosition', async () => {
+    // 记录歌词请求次数：作为“请求确实发出”的真实等待条件
+    let lyricRequests = 0
+    server.use(
+      http.get('*/api/media/lyrics', () => {
+        lyricRequests += 1
+        return HttpResponse.json({ synced: false, source: 'none', lines: [] })
+      }),
+    )
     const updateLyrics = installDesktop()
     const rp = renderBridge()
     // 挂载即推送一次空字段，供桌面歌词窗清屏
@@ -114,11 +124,9 @@ describe('桌面桥接', () => {
     expect(first.artist).toBe('歌手A')
     expect(first.playing).toBe(true)
 
-    // 等歌词请求（默认无歌词）落定后再切换假定时器，避免网络时序干扰
-    await waitFor(() => expect(updateLyrics).toHaveBeenCalled())
-    await act(async () => {
-      await new Promise((resolve) => { setTimeout(resolve, 20) })
-    })
+    // 等待歌词请求真正发出（非恒真断言），再切换假定时器
+    await waitFor(() => expect(lyricRequests).toBe(1))
+    await act(async () => { await Promise.resolve() })
 
     // 进度节流：1s 窗口内多次 position 变化只额外推送一次（尾随最新值）
     vi.useFakeTimers()

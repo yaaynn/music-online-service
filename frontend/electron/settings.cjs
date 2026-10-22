@@ -27,11 +27,22 @@ function loadSettings() {
 // 写盘失败静默忽略（尺寸记忆属于非关键能力，不应阻断窗口启动）
 function updateSettings(patch) {
   const merged = { ...loadSettings(), ...patch }
+  const file = settingsPath()
+  // 临时文件与目标同目录，保证 rename 在同一文件系统内完成
+  const tempFile = `${file}.tmp`
   try {
-    // 目录由 Electron 的 userData 保证存在；缩进便于人工排查配置内容
-    fs.writeFileSync(settingsPath(), JSON.stringify(merged, null, 2), 'utf8')
+    // userData 一般已存在，但首次运行或目录被清理时仍需要兜底创建
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    // 先写临时文件再原子 rename，避免进程中断留下半截 JSON
+    fs.writeFileSync(tempFile, JSON.stringify(merged, null, 2), 'utf8')
+    fs.renameSync(tempFile, file)
   } catch {
-    // 写盘失败不影响窗口运行
+    // 写盘失败不影响窗口运行；清理可能残留的临时文件
+    try {
+      fs.rmSync(tempFile, { force: true })
+    } catch {
+      // 清理失败同样忽略
+    }
   }
   return merged
 }

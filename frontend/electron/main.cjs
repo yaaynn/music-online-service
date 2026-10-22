@@ -1,7 +1,7 @@
 // Electron 主进程：创建加载后端页面的桌面窗口，并提供托盘常驻、单实例、
 // 窗口尺寸记忆、安全导航限制与歌词桥接 IPC（桌面歌词窗本身由任务 10 实现）
 const path = require('node:path')
-const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage } = require('electron')
+const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, dialog, screen } = require('electron')
 const { loadSettings, updateSettings } = require('./settings.cjs')
 
 // 后端服务地址：默认本地 8080，可用环境变量 MOS_SERVER 覆盖（开发与局域网部署共用）
@@ -23,14 +23,32 @@ let isQuitting = false
 let lastLyricsPayload = null
 // 窗口尺寸写盘定时器句柄
 let boundsTimer = null
+// 连接失败提示是否已弹出：避免重试/重复加载时反复弹窗
+let loadErrorShown = false
 
 // 判断目标 URL 是否与服务器同源（协议 + 主机 + 端口）；解析失败一律视为不同源
-function isSameOrigin(targetUrl, baseUrl) {
+function isSameOrigin(targetUrl) {
   try {
-    return new URL(targetUrl).origin === new URL(baseUrl).origin
+    return new URL(targetUrl).origin === new URL(SERVER_URL).origin
   } catch {
     return false
   }
+}
+
+// 校验 IPC 发送方：只接受来自服务器同源页面的调用，其余来源直接丢弃
+function isTrustedSender(event) {
+  const frameUrl = event.senderFrame?.url
+  return typeof frameUrl === 'string' && isSameOrigin(frameUrl)
+}
+
+// 判断恢复的坐标是否仍落在任一显示器工作区内（至少保留 50×50 可点击区域），
+// 显示器拔插或分辨率变化后避免窗口出现在屏幕外
+function isBoundsVisible(x, y, width, height) {
+  return screen.getAllDisplays().some(({ workArea }) => {
+    const overlapWidth = Math.min(x + width, workArea.x + workArea.width) - Math.max(x, workArea.x)
+    const overlapHeight = Math.min(y + height, workArea.y + workArea.height) - Math.max(y, workArea.y)
+    return overlapWidth >= 50 && overlapHeight >= 50
+  })
 }
 
 // 从 settings.json 读取窗口位置与尺寸：非法值回退默认尺寸，坐标缺失时交由系统决定
@@ -45,8 +63,8 @@ function loadWindowBounds() {
     return { width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT }
   }
   const bounds = { width, height }
-  // 坐标是可选项：首次运行尚未写入；仅接受有限数字，避免 NaN 传给 BrowserWindow
-  if (Number.isFinite(x) && Number.isFinite(y)) {
+  // 坐标是可选项：首次运行尚未写入；仅接受有限数字，且必须仍落在某个显示器工作区内
+  if (Number.isFinite(x) && Number.isFinite(y) && isBoundsVisible(x, y, width, height)) {
     bounds.x = x
     bounds.y = y
   }
@@ -95,12 +113,15 @@ function createWindow() {
     mainWindow?.show()
   })
 
-  // 安全：页面只允许在当前服务器同源范围内导航，其余 URL 一律拦截
-  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
-    if (!isSameOrigin(targetUrl, SERVER_URL)) {
+  // 安全：页面只允许在当前服务器同源范围内导航；
+  // will-navigate 覆盖页面内跳转，will-redirect 覆盖服务端 302 等重定向（否则可被导向远程站点）
+  const guardNavigation = (event, targetUrl) => {
+    if (!isSameOrigin(targetUrl)) {
       event.preventDefault()
     }
-  })
+  }
+  mainWindow.webContents.on('will-navigate', guardNavigation)
+  mainWindow.webContents.on('will-redirect', guardNavigation)
 
   // 安全：拒绝一切新窗口请求（外链打开浏览器不在本任务范围）
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -117,32 +138,53 @@ function createWindow() {
   mainWindow.on('resize', scheduleBoundsSave)
   mainWindow.on('move', scheduleBoundsSave)
 
-  // 加载后端服务（后端同源托管前端构建产物）
-  mainWindow.loadURL(SERVER_URL)
+  // 加载后端服务（后端同源托管前端构建产物）；
+  // 后端未启动时 loadURL 会 reject，必须捕获，否则产生未处理的 Promise 拒绝
+  mainWindow.loadURL(SERVER_URL).catch((error) => {
+    console.error(`无法连接音乐服务（${SERVER_URL}）：${error.message}`)
+    if (!loadErrorShown) {
+      loadErrorShown = true
+      dialog.showErrorBox(
+        '无法连接音乐服务',
+        `请确认后端已启动并可访问：${SERVER_URL}\n\n${error.message}`,
+      )
+    }
+  })
 }
 
 // 创建托盘：macOS 用文本标题占位图标，菜单提供显示/隐藏与退出
 function createTray() {
   tray = new Tray(nativeImage.createEmpty())
   tray.setToolTip('家庭云音乐')
-  if (process.platform === 'darwin') {
-    // macOS 托盘（状态栏）支持纯文本标题，无图标时用 ♪ 作为常驻入口标识
-    tray.setTitle('♪')
-  }
-  tray.setContextMenu(Menu.buildFromTemplate([
+  const contextMenu = Menu.buildFromTemplate([
     { label: '显示/隐藏', click: toggleWindow },
     { type: 'separator' },
     { label: '退出', click: () => { app.quit() } },
-  ]))
+  ])
+
+  if (process.platform === 'darwin') {
+    // macOS 托盘（状态栏）支持纯文本标题，无图标时用 ♪ 作为常驻入口标识
+    tray.setTitle('♪')
+    // macOS 上 setContextMenu 会接管左键点击，导致「点击切换」失效：
+    // 左键手动切换显示，右键才弹出上下文菜单
+    tray.on('click', toggleWindow)
+    tray.on('right-click', () => { tray?.popUpContextMenu(contextMenu) })
+    return
+  }
+
+  // 其他平台保持系统默认：左键点击切换显示/隐藏，右键弹出菜单
+  tray.setContextMenu(contextMenu)
   tray.on('click', toggleWindow)
 }
 
-// 精简应用菜单：保留刷新（开发调试必需）与退出；macOS 提供标准应用菜单
+// 精简应用菜单：保留编辑（Cmd+C/V）、刷新与退出；macOS 提供标准应用菜单
 function createMenu() {
   const template = []
   if (process.platform === 'darwin') {
     template.push({ role: 'appMenu' })
   }
+  // 编辑菜单：提供撤销/重做/剪切/复制/粘贴/全选等标准快捷键
+  template.push({ role: 'editMenu' })
   template.push({
     label: '视图',
     submenu: [
@@ -174,12 +216,14 @@ if (!app.requestSingleInstanceLock()) {
     createTray()
     createMenu()
 
-    // 歌词载荷暂存：任务 10 的歌词窗会消费该值
-    ipcMain.on('lyrics:update', (_event, payload) => {
+    // 歌词载荷暂存：任务 10 的歌词窗会消费该值；非同源发送方一律忽略
+    ipcMain.on('lyrics:update', (event, payload) => {
+      if (!isTrustedSender(event)) return
       lastLyricsPayload = payload
     })
-    // 歌词窗开关：任务 10 实现，此处仅占位，不创建任何窗口
-    ipcMain.on('lyrics:toggle-window', () => {
+    // 歌词窗开关：任务 10 实现，此处仅占位，不创建任何窗口；非同源发送方一律忽略
+    ipcMain.on('lyrics:toggle-window', (event) => {
+      if (!isTrustedSender(event)) return
       // 任务 10：创建/显示/隐藏桌面歌词窗
     })
 
