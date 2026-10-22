@@ -15,6 +15,7 @@ import (
 	"golang.org/x/term"
 
 	"music-online-service/internal/auth"
+	"music-online-service/internal/collection"
 	"music-online-service/internal/config"
 	"music-online-service/internal/files"
 	"music-online-service/internal/library"
@@ -74,6 +75,13 @@ func run(configPath string) error {
 	}
 	defer store.Close()
 
+	// 歌单与收藏：与用户库共用同一 SQLite 文件，独立连接便于隔离建表与访问
+	collections, err := collection.OpenStore(cfg.DBPath)
+	if err != nil {
+		return err
+	}
+	defer collections.Close()
+
 	// 标签解析器：目录浏览（TagLookup）与封面接口共用同一缓存实例
 	tagger := media.NewCachedTagger(cfg.CacheDir)
 
@@ -93,16 +101,21 @@ func run(configPath string) error {
 	mediaH := media.NewHandler(cfg.StorageDir, tagger)
 	// 音乐库扫描：复用同一 tagger 的标签缓存，避免重复解析
 	libraryH := library.NewHandler(cfg.StorageDir, tagger)
+	// 歌单与收藏：处理器内部按完整 /api 路径自行路由
+	collectionH := collection.NewHandler(collections)
 
 	// 受保护 API 子路由：全部 /api/* 业务先在此按前缀分发到对应处理器
 	// （子 mux 收到的是完整原始路径，故模式与各处理器内部注册的路径一致）
 	apiMux := http.NewServeMux()
-	apiMux.Handle("/api/files", filesH)     // 目录浏览（精确路径）
-	apiMux.Handle("/api/files/", filesH)    // mkdir/rename/move/trash/download（子树）
-	apiMux.Handle("/api/trash", filesH)     // 回收站浏览
-	apiMux.Handle("/api/upload/", filesH)   // 分片上传三端点（子树）
-	apiMux.Handle("/api/media/", mediaH)    // 流式播放与封面（子树）
-	apiMux.Handle("/api/library", libraryH) // 音乐库扫描与聚合（精确路径）
+	apiMux.Handle("/api/files", filesH)           // 目录浏览（精确路径）
+	apiMux.Handle("/api/files/", filesH)          // mkdir/rename/move/trash/download（子树）
+	apiMux.Handle("/api/trash", filesH)           // 回收站浏览
+	apiMux.Handle("/api/upload/", filesH)         // 分片上传三端点（子树）
+	apiMux.Handle("/api/media/", mediaH)          // 流式播放与封面（子树）
+	apiMux.Handle("/api/library", libraryH)       // 音乐库扫描与聚合（精确路径）
+	apiMux.Handle("/api/playlists", collectionH)  // 歌单列表/新建（精确路径）
+	apiMux.Handle("/api/playlists/", collectionH) // 歌单详情/改名/删除/条目（子树）
+	apiMux.Handle("/api/favorites", collectionH)  // 收藏查询/新增/取消（精确路径）
 	apiMux.Handle("POST /api/auth/logout", authH)
 	apiMux.Handle("GET /api/auth/me", authH)
 
