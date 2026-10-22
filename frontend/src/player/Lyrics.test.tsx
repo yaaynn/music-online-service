@@ -65,6 +65,31 @@ describe('歌词组件', () => {
     }
   })
 
+  it('TestScrollsContainerOnly', async () => {
+    server.use(
+      http.get('*/api/media/lyrics', () => HttpResponse.json(syncedResult)),
+    )
+    const onSeek = vi.fn()
+    const { rerender } = render(<Lyrics path="a.mp3" position={2} onSeek={onSeek} />)
+    // 等歌词加载完成（此时无高亮行）
+    await screen.findByRole('button', { name: '第一句' })
+    const container = document.querySelector('.lyrics-scroll')!
+    const rows = document.querySelectorAll('.lyrics-line')
+    // 模拟真实布局：容器高 400，第二行顶部距容器顶 500 → 居中位移 500-(400-40)/2=320
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(
+      { top: 100, height: 400, bottom: 500, left: 0, right: 0, width: 300, x: 0, y: 100, toJSON: () => ({}) } as DOMRect,
+    )
+    vi.spyOn(rows[1], 'getBoundingClientRect').mockReturnValue(
+      { top: 600, height: 40, bottom: 640, left: 0, right: 0, width: 300, x: 0, y: 600, toJSON: () => ({}) } as DOMRect,
+    )
+    // 先高亮首行，再推进到第二行：只有高亮行变化时才滚动
+    rerender(<Lyrics path="a.mp3" position={5} onSeek={onSeek} />)
+    rerender(<Lyrics path="a.mp3" position={15} onSeek={onSeek} />)
+    // 滚动发生在歌词容器自身，而不是整页（不再调用 scrollIntoView）
+    expect(document.querySelector('.lyrics-line-active')?.textContent).toBe('第二句')
+    expect(container.scrollTop).toBe(320)
+  })
+
   it('TestClickLineSeeks', async () => {
     server.use(
       http.get('*/api/media/lyrics', () => HttpResponse.json(syncedResult)),

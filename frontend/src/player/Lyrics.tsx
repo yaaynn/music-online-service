@@ -90,12 +90,19 @@ export function Lyrics({ path, position, onSeek }: LyricsProps) {
     [state, position],
   )
 
-  // 当前行变化时滚动居中：jsdom 未实现 scrollIntoView，
-  // 因此用可选调用做存在性判断，避免测试环境崩溃
+  // 当前行变化时把该行滚动到容器中央：
+  // 只修改歌词容器自身的 scrollTop，不用 scrollIntoView——后者会连带滚动所有祖先，
+  // 在较矮的视口里会把播放页的封面与返回按钮顶出屏幕
   useEffect(() => {
     if (state.kind !== 'synced' || activeIndex < 0) return
+    const container = scrollRef.current
     const row = lineRefs.current[activeIndex]
-    row?.scrollIntoView?.({ block: 'center' })
+    if (!container || !row) return
+    // 通过容器与行的视口矩形差计算居中所需位移，避免依赖 offsetParent 的定位上下文
+    const box = container.getBoundingClientRect()
+    const rect = row.getBoundingClientRect()
+    const delta = rect.top - box.top - (box.height - rect.height) / 2
+    container.scrollTop = Math.max(0, container.scrollTop + delta)
   }, [state, activeIndex])
 
   // 加载中 / 加载失败 / 无歌词：统一使用 lyrics-empty 降级文案
