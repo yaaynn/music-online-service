@@ -1,4 +1,4 @@
-// MSW 默认 handlers：覆盖后端全部 16 个端点的默认 200 响应，
+// MSW 默认 handlers：覆盖后端全部 17 个端点的默认 200 响应，
 // 各测试用例可经 server.use() 覆盖任意端点以模拟失败分支
 import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
@@ -52,4 +52,14 @@ export const server = setupServer(
   // 歌词：默认无歌词（含歌词的页面/组件用例自行覆盖）
   http.get('*/api/media/lyrics', () =>
     HttpResponse.json({ synced: false, source: 'none', lines: [] })),
+
+  // ===== 音乐库 =====
+  // 音乐库扫描结果：默认空库（需要聚合数据的用例自行覆盖）
+  http.get('*/api/library', () =>
+    HttpResponse.json({
+      scannedAt: '2026-10-22T00:00:00Z',
+      trackCount: 0,
+      albums: [],
+      artists: [],
+    })),
 )

@@ -1,0 +1,304 @@
+// 音乐库页：展示后端 /api/library 的专辑/歌手聚合结果。
+// - 顶部固定标题、统计与「刷新」（刷新请求带 refresh=1，跳过服务端缓存）
+// - 「专辑 / 歌手」两种视图通过页内状态切换，不新增子路由
+// - 专辑/歌手详情同样用页内状态承载，「← 返回」清除选择回到网格或歌手列表
+// - 空库展示引导进入文件页上传；接口错误直接展示后端中文消息，不吞错
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { errorMessage } from '../api/client'
+import { fetchLibrary } from '../api/library'
+import type { LibraryAlbum, LibraryResult, LibraryTrack } from '../api/library'
+import { coverUrl } from '../api/media'
+import { usePlayer } from '../player/PlayerContext'
+import type { Track } from '../player/PlayerContext'
+
+// 内容视图：专辑网格 / 歌手列表
+type View = 'albums' | 'artists'
+
+// 封面组件：coverPath 为空或图片加载失败时回退为浅色渐变占位（🎵），
+// 失败态只属于当前封面 URL，path 变化时复位，避免上一张的 404 污染下一张
+function CoverArt({ path, coverClass }: { path: string | null; coverClass: string }) {
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    setFailed(false)
+  }, [path])
+
+  if (path === null || failed) {
+    return (
+      <div className={`${coverClass} library-cover-placeholder`} aria-hidden="true">
+        🎵
+      </div>
+    )
+  }
+  return (
+    <img
+      className={coverClass}
+      src={coverUrl(path)}
+      alt="封面"
+      onError={() => { setFailed(true) }}
+    />
+  )
+}
+
+// 曲目列表：专辑详情与歌手详情共用；点击某一行以传入的整组曲目为队列、从该行下标起播
+function TrackList({
+  tracks,
+  onPlay,
+}: {
+  tracks: LibraryTrack[]
+  onPlay: (index: number) => void
+}) {
+  return (
+    <div className="library-track-list">
+      {tracks.map((track, index) => (
+        <button
+          type="button"
+          className="library-track"
+          key={track.path}
+          onClick={() => { onPlay(index) }}
+        >
+          {/* 序号从 1 开始 */}
+          <span className="library-track-index">{index + 1}</span>
+          {/* 优先展示标签标题，缺失时回退文件名 */}
+          <span className="library-track-name">{track.media.title || track.name}</span>
+          {/* 后端未提供时长元数据，统一显示占位符 */}
+          <span className="library-track-duration">--:--</span>
+        </button>
+      ))}
+    </div>
+  )
+}
+
+// 音乐库页组件
+export function LibraryPage() {
+  const { play } = usePlayer()
+  // 音乐库数据（null 表示首次加载尚未完成）
+  const [data, setData] = useState<LibraryResult | null>(null)
+  // 请求错误文案（失败时可直接重试刷新）
+  const [error, setError] = useState('')
+  // 是否有请求在飞：驱动加载提示与刷新按钮的禁用/文案
+  const [loading, setLoading] = useState(true)
+  // 当前视图：默认专辑
+  const [view, setView] = useState<View>('albums')
+  // 专辑详情选中项（null 表示停留在网格）
+  const [selectedAlbum, setSelectedAlbum] = useState<LibraryAlbum | null>(null)
+  // 歌手详情选中项（null 表示停留在歌手列表）
+  const [selectedArtist, setSelectedArtist] = useState<string | null>(null)
+  // 请求序号：只接受最新一次请求的结果，避免刷新与首次加载的响应乱序覆盖
+  const requestIdRef = useRef(0)
+
+  // 发起一次加载：refresh 为 true 时带 refresh=1 强制后端重新扫描
+  const load = useCallback((refresh: boolean) => {
+    const id = ++requestIdRef.current
+    setLoading(true)
+    setError('')
+    fetchLibrary(refresh)
+      .then((result) => {
+        if (id !== requestIdRef.current) return
+        setData(result)
+        setLoading(false)
+      })
+      .catch((e: unknown) => {
+        if (id !== requestIdRef.current) return
+        // ApiError 展示后端中文消息；断网等原生异常统一转为中文网络提示
+        setError(errorMessage(e))
+        setLoading(false)
+      })
+  }, [])
+
+  // 挂载时加载一次；卸载时递增序号使迟到的响应不再写入状态
+  useEffect(() => {
+    load(false)
+    return () => {
+      requestIdRef.current += 1
+    }
+  }, [load])
+
+  // 歌手详情曲目：按专辑名升序筛选该歌手的专辑，再按后端曲目顺序拼接
+  const artistTracks = useMemo<LibraryTrack[]>(() => {
+    if (data === null || selectedArtist === null) return []
+    return data.albums
+      .filter((album) => album.artist === selectedArtist)
+      .sort((a, b) => (a.album < b.album ? -1 : a.album > b.album ? 1 : 0))
+      .flatMap((album) => album.tracks)
+  }, [data, selectedArtist])
+
+  // 把一组音乐库曲目转为播放队列并从指定下标起播
+  const playTracks = (tracks: LibraryTrack[], start: number) => {
+    const queue: Track[] = tracks.map((track) => ({
+      path: track.path,
+      name: track.name,
+      media: track.media,
+    }))
+    play(queue, start)
+  }
+
+  // 切换视图时清空详情选择，保证切换后落在对应列表/网格
+  const switchView = (next: View) => {
+    setView(next)
+    setSelectedAlbum(null)
+    setSelectedArtist(null)
+  }
+
+  // 空库判定：曲目数为 0 或没有任何专辑分组
+  const isEmpty = data !== null && (data.trackCount === 0 || data.albums.length === 0)
+
+  return (
+    <div className="library-page">
+      {/* 顶部：标题、统计与刷新按钮（请求中禁用并显示「刷新中…」） */}
+      <header className="library-header">
+        <h1 className="library-title">音乐库</h1>
+        <div className="library-header-actions">
+          {data !== null && (
+            <span className="library-stats">
+              {data.albums.length} 张专辑 · {data.trackCount} 首歌曲
+            </span>
+          )}
+          <button
+            type="button"
+            className="btn-toolbar library-refresh"
+            aria-label="刷新音乐库"
+            disabled={loading}
+            onClick={() => { load(true) }}
+          >
+            {loading ? '刷新中…' : '刷新'}
+          </button>
+        </div>
+      </header>
+
+      {/* 错误分支：直接展示后端中文消息，刷新按钮可重试 */}
+      {error !== '' && <p className="library-error">{error}</p>}
+      {/* 首次加载分支：请求未返回且无错误时提示 */}
+      {data === null && loading && <p className="library-loading">音乐库加载中…</p>}
+
+      {/* 数据就绪分支：空库或正常内容 */}
+      {data !== null && (
+        isEmpty ? (
+          <div className="library-empty">
+            <p>音乐库里还没有歌曲</p>
+            <Link to="/files">前往文件上传</Link>
+          </div>
+        ) : (
+          <>
+            {/* 视图切换：aria-pressed 标识当前项 */}
+            <div className="library-views">
+              <button
+                type="button"
+                className="library-tab"
+                aria-pressed={view === 'albums'}
+                onClick={() => { switchView('albums') }}
+              >
+                专辑
+              </button>
+              <button
+                type="button"
+                className="library-tab"
+                aria-pressed={view === 'artists'}
+                onClick={() => { switchView('artists') }}
+              >
+                歌手
+              </button>
+            </div>
+
+            {view === 'albums' ? (
+              selectedAlbum !== null ? (
+                /* 专辑详情：返回、封面/信息/播放全部、曲目列表 */
+                <div className="library-detail">
+                  <button
+                    type="button"
+                    className="library-back"
+                    onClick={() => { setSelectedAlbum(null) }}
+                  >
+                    ← 返回
+                  </button>
+                  <div className="library-detail-head">
+                    <CoverArt path={selectedAlbum.coverPath} coverClass="library-detail-cover" />
+                    <div className="library-detail-info">
+                      <h2 className="library-detail-name">{selectedAlbum.album}</h2>
+                      <p className="library-detail-artist">{selectedAlbum.artist}</p>
+                      <p className="library-detail-count">{selectedAlbum.tracks.length} 首</p>
+                    </div>
+                    {/* 播放全部：整张专辑作为队列，从第一首开始 */}
+                    <button
+                      type="button"
+                      className="btn-primary library-play-all"
+                      onClick={() => { playTracks(selectedAlbum.tracks, 0) }}
+                    >
+                      播放全部
+                    </button>
+                  </div>
+                  <TrackList
+                    tracks={selectedAlbum.tracks}
+                    onPlay={(index) => { playTracks(selectedAlbum.tracks, index) }}
+                  />
+                </div>
+              ) : (
+                /* 专辑网格：每张卡片可点击进入详情 */
+                <div className="library-grid">
+                  {data.albums.map((album) => (
+                    <button
+                      type="button"
+                      className="library-card"
+                      key={`${album.album}-${album.artist}`}
+                      onClick={() => { setSelectedAlbum(album) }}
+                    >
+                      <CoverArt path={album.coverPath} coverClass="library-card-cover" />
+                      <span className="library-card-name">{album.album}</span>
+                      <span className="library-card-artist">{album.artist}</span>
+                      <span className="library-card-count">{album.tracks.length} 首</span>
+                    </button>
+                  ))}
+                </div>
+              )
+            ) : (
+              selectedArtist !== null ? (
+                /* 歌手详情：返回、歌手名/曲目数/播放全部、该歌手全部曲目 */
+                <div className="library-detail">
+                  <button
+                    type="button"
+                    className="library-back"
+                    onClick={() => { setSelectedArtist(null) }}
+                  >
+                    ← 返回
+                  </button>
+                  <div className="library-detail-head">
+                    <div className="library-detail-info">
+                      <h2 className="library-detail-name">{selectedArtist}</h2>
+                      <p className="library-detail-count">{artistTracks.length} 首</p>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-primary library-play-all"
+                      onClick={() => { playTracks(artistTracks, 0) }}
+                    >
+                      播放全部
+                    </button>
+                  </div>
+                  <TrackList
+                    tracks={artistTracks}
+                    onPlay={(index) => { playTracks(artistTracks, index) }}
+                  />
+                </div>
+              ) : (
+                /* 歌手列表：名称与曲目数两端对齐，点击进入详情 */
+                <div className="library-artist-list">
+                  {data.artists.map((artist) => (
+                    <button
+                      type="button"
+                      className="library-artist-item"
+                      key={artist.artist}
+                      onClick={() => { setSelectedArtist(artist.artist) }}
+                    >
+                      <span className="library-artist-name">{artist.artist}</span>
+                      <span className="library-artist-count">{artist.trackCount} 首</span>
+                    </button>
+                  ))}
+                </div>
+              )
+            )}
+          </>
+        )
+      )}
+    </div>
+  )
+}

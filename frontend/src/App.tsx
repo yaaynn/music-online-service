@@ -1,8 +1,9 @@
-// 应用路由骨架：登录页 + 受保护的主布局（文件页/回收站页/全屏播放页）
+// 应用路由骨架：登录页 + 受保护的主布局（音乐库页/文件页/回收站页/全屏播放页）
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { AuthProvider, RequireAuth } from './auth/AuthContext'
 import { LoginPage } from './auth/LoginPage'
 import { AppLayout } from './layout/AppLayout'
+import { LibraryPage } from './library/LibraryPage'
 import { FilesPage } from './files/FilesPage'
 import { TrashPage } from './trash/TrashPage'
 import { PlayingPage } from './player/PlayingPage'
@@ -16,6 +17,8 @@ export default function App() {
         <Route path="/login" element={<LoginPage />} />
         {/* 受保护区域：需登录，统一套用带侧栏的布局 */}
         <Route element={<RequireAuth><AppLayout /></RequireAuth>}>
+          {/* 音乐库页：专辑/歌手聚合与页内详情，路径保持精确 /library */}
+          <Route path="/library" element={<LibraryPage />} />
           {/* 文件页：目录浏览（面包屑与条目列表），路径保持 /files/* 通配 */}
           <Route path="/files/*" element={<FilesPage />} />
           {/* 回收站页：被删条目列表与恢复，路径保持 /trash/* 通配 */}

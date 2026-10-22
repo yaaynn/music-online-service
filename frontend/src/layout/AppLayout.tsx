@@ -1,4 +1,4 @@
-// 主布局：左侧导航栏（品牌、文件/回收站/正在播放入口、当前用户与登出）+ 右侧内容区 + 底部播放条 + 播放列表抽屉；
+// 主布局：左侧导航栏（品牌、音乐库/文件/回收站/正在播放入口、当前用户与登出）+ 右侧内容区 + 底部播放条 + 播放列表抽屉；
 // 播放器 Provider 包住整个布局，让各页面与底栏共享同一播放器实例
 import { NavLink, Outlet } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
@@ -21,6 +21,8 @@ function Sidebar({ user, logout }: SidebarProps) {
       <div className="sidebar-brand">家庭云音乐</div>
       <nav className="sidebar-nav">
         {/* NavLink 自动为当前路径对应的导航项附加 active 类 */}
+        {/* 音乐库入口放在文件之前，作为浏览音乐的主入口 */}
+        <NavLink to="/library" className="sidebar-link">音乐库</NavLink>
         <NavLink to="/files" className="sidebar-link">文件</NavLink>
         <NavLink to="/trash" className="sidebar-link">回收站</NavLink>
         {/* 全屏播放页入口：有当前曲目时在链接内追加曲名指示 */}
