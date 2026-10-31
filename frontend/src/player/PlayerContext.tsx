@@ -47,6 +47,8 @@ interface PlayerContextValue {
   dismissMissing(): void
   // 移除队列中指定下标的曲目（语义见实现处注释）
   removeAt(i: number): void
+  // 文件改名/移动后让队列与提示中的路径跟随新位置（前缀规则与后端一致）
+  relocatePaths(oldPath: string, newPath: string): void
   // 清空整个队列并停止播放
   clearQueue(): void
 }
@@ -295,6 +297,60 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     attemptedPathRef.current = null
   }, [audioEl])
 
+  // 文件改名/移动后让队列跟随新路径：
+  // 与后端 RelocatePaths 同口径——命中 oldPath 本身或以 oldPath + "/" 开头的项，
+  // 把该前缀替换为 newPath；目录移动因此能一次改写目录下全部曲目。
+  // 没有命中项时直接返回，不改状态、不触发无意义的持久化写入。
+  const relocatePaths = useCallback((oldPath: string, newPath: string) => {
+    // 空路径（目录根）与同路径无需迁移
+    if (oldPath === '' || newPath === '' || oldPath === newPath) return
+    const childPrefix = oldPath + '/'
+    // 计算单条路径迁移后的值；不命中时原样返回，便于提前判断是否有改动
+    const remap = (p: string): string => {
+      if (p === oldPath) return newPath
+      if (p.startsWith(childPrefix)) return newPath + p.slice(oldPath.length)
+      return p
+    }
+    // 队列中没有任何项命中本次移动：保持原状态
+    if (!queue.some((t) => remap(t.path) !== t.path)) return
+
+    // 队列项只改写 path；name/标签属于加入时的展示快照，保持原样
+    const nextQueue = queue.map((t) => ({ ...t, path: remap(t.path) }))
+    setQueue(nextQueue)
+
+    // 缺失/格式错误提示中的曲目同样跟随新路径，避免提示继续展示旧地址
+    setMissingNotice((prev) => (prev === null ? null : { ...prev, path: remap(prev.path) }))
+    setPlayError((prev) => (prev === null ? null : { ...prev, path: remap(prev.path) }))
+
+    // 当前已加载曲目被移动：换源到新路径并按原进度恢复；
+    // 原本处于播放态则继续播放（换源失败的细节仍由 error 事件统一兜底）
+    const loaded = attemptedPathRef.current
+    if (loaded !== null && remap(loaded) !== loaded) {
+      const nextPath = remap(loaded)
+      attemptedPathRef.current = nextPath
+      if (audioEl) {
+        const resumeAt = position
+        audioEl.src = streamUrl(nextPath)
+        // 元数据就绪后再写入 currentTime：过早赋值在真实浏览器中会被忽略
+        const restorePosition = () => {
+          try {
+            audioEl.currentTime = resumeAt
+          } catch {
+            // 个别环境不支持 seek 时仅影响进度起点，不影响播放
+          }
+        }
+        if (audioEl.readyState >= 1) {
+          restorePosition()
+        } else {
+          audioEl.addEventListener('loadedmetadata', restorePosition, { once: true })
+        }
+        if (playing) {
+          audioEl.play().catch(() => { /* 失败经 error 事件统一兜底展示 */ })
+        }
+      }
+    }
+  }, [queue, audioEl, position, playing])
+
   // 进度跳转：写回 audio.currentTime 并同步 UI（jsdom/部分浏览器不立即派发 timeupdate）
   const seek = useCallback((sec: number) => {
     if (!audioEl) return
@@ -442,10 +498,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const value = useMemo<PlayerContextValue>(() => ({
     queue, current, playing, mode, position, duration, playError, missingNotice, queueOpen,
     play, toggle, next, prev, setMode, seek, setVolume, dismissError, dismissMissing,
-    removeAt, clearQueue, toggleQueue, closeQueue,
+    removeAt, relocatePaths, clearQueue, toggleQueue, closeQueue,
   }), [queue, current, playing, mode, position, duration, playError, missingNotice, queueOpen,
     play, toggle, next, prev, setMode, seek, setVolume, dismissError, dismissMissing,
-    removeAt, clearQueue, toggleQueue, closeQueue])
+    removeAt, relocatePaths, clearQueue, toggleQueue, closeQueue])
 
   return (
     <PlayerContext.Provider value={value}>

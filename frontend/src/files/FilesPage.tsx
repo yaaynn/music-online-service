@@ -42,7 +42,7 @@ export function FilesPage() {
   // 通配段参数（react-router 中参数名为 '*'），如 /files/a/b → 'a/b'
   const params = useParams()
   const navigate = useNavigate()
-  const { play, playing, toggle } = usePlayer()
+  const { play, playing, toggle, relocatePaths } = usePlayer()
   // 当前目录条目列表（null 表示加载中）与错误消息
   const [entries, setEntries] = useState<Entry[] | null>(null)
   const [error, setError] = useState('')
@@ -120,9 +120,18 @@ export function FilesPage() {
   }
 
   // 批量操作（移动/进回收站）完成：汇总提示 + 刷新列表 + 清空多选
-  const handleBatchDone = (results: MoveResult[], okLabel: string) => {
+  // followPaths=true 时把成功项的新路径同步给播放队列；
+  // 移入回收站不迁移路径（沿用断点 4 的保留队列与缺失提示策略）
+  const handleBatchDone = (results: MoveResult[], okLabel: string, followPaths = false) => {
     // 结果为空（理论上不会发生）时不展示空提示
     if (results.length > 0) setNotice(summarizeMoveResults(results, okLabel))
+    // 移动成功项让播放队列跟随实际落位路径（冲突改名后的 finalPath 同样生效）；
+    // 目录移动由 relocatePaths 的前缀规则一次性覆盖目录下全部曲目
+    if (followPaths) {
+      for (const r of results) {
+        if (r.ok && r.finalPath) relocatePaths(r.src, r.finalPath)
+      }
+    }
     setRefresh((r) => r + 1)
     setSelected(new Set())
   }
@@ -213,14 +222,18 @@ export function FilesPage() {
         <RenameDialog
           relPath={dialog.relPath}
           onClose={() => setDialog(null)}
-          onDone={() => setRefresh((r) => r + 1)}
+          onDone={(newPath) => {
+            // 重命名成功后先迁移播放队列，再刷新当前目录列表
+            relocatePaths(dialog.relPath, newPath)
+            setRefresh((r) => r + 1)
+          }}
         />
       )}
       {dialog?.kind === 'move' && (
         <MoveDialog
           paths={dialog.paths}
           onClose={() => setDialog(null)}
-          onDone={(results) => handleBatchDone(results, '已移动')}
+          onDone={(results) => handleBatchDone(results, '已移动', true)}
         />
       )}
       {dialog?.kind === 'trash' && (

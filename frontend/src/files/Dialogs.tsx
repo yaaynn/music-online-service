@@ -85,11 +85,12 @@ export function MkdirDialog({ currentPath, onClose, onDone }: {
   )
 }
 
-// 重命名对话框：输入框预填原名称；成功回调 onDone（父组件刷新列表）
+// 重命名对话框：输入框预填原名称；成功回调 onDone 携带新相对路径
+// （父组件据此刷新列表，并让播放队列跟随新路径）
 export function RenameDialog({ relPath, onClose, onDone }: {
   relPath: string // 原条目的目录相对路径
   onClose: () => void
-  onDone: () => void
+  onDone: (newPath: string) => void
 }) {
   // 预填原名称：相对路径的最后一段即条目名（条目名不含 /）
   const [name, setName] = useState(relPath.slice(relPath.lastIndexOf('/') + 1))
@@ -98,8 +99,9 @@ export function RenameDialog({ relPath, onClose, onDone }: {
   const submit = async () => {
     setBusy(true)
     try {
-      await rename(relPath, name)
-      onDone()
+      // 接口返回落位后的新相对路径，后续队列迁移与列表刷新都需要它
+      const saved = await rename(relPath, name)
+      onDone(saved.path)
       onClose()
     } catch (e) {
       // 统一中文兜底，避免断网时展示英文原生错误

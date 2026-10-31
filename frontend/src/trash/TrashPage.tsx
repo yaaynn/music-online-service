@@ -9,6 +9,7 @@ import { listTrash, move } from '../api/files'
 import type { Entry } from '../api/files'
 import { errorMessage } from '../api/client'
 import { EntryList, encodePathSegments } from '../files/EntryList'
+import { usePlayer } from '../player/PlayerContext'
 
 // 把路由通配段规整为回收站相对路径：去掉首尾斜杠，回收站根为 ''
 function normalizePath(wild: string | undefined): string {
@@ -20,6 +21,8 @@ export function TrashPage() {
   // 通配段参数（react-router 中参数名为 '*'），如 /trash/a/b → 'a/b'
   const params = useParams()
   const navigate = useNavigate()
+  // 播放队列路径迁移：恢复后若落位路径与原地不同（如同名冲突改名），队列需跟随
+  const { relocatePaths } = usePlayer()
   // 当前目录条目列表（null 表示加载中）与错误消息（列表加载失败/恢复失败共用）
   const [entries, setEntries] = useState<Entry[] | null>(null)
   const [error, setError] = useState('')
@@ -64,6 +67,10 @@ export function TrashPage() {
           setError(failed.error ?? '恢复失败')
           return
         }
+        // 恢复成功：把队列中原路径的曲目迁移到实际落位路径
+        // （原样恢复时两者相同，relocatePaths 内部直接返回；冲突改名时才会真正改写）
+        const done = results.find((r) => r.ok && r.finalPath)
+        if (done?.finalPath) relocatePaths(rel, done.finalPath)
         // 恢复成功后刷新列表
         setRefresh((r) => r + 1)
       })

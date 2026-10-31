@@ -1,24 +1,37 @@
 // 回收站页测试：列表渲染（条目/恢复按钮/顶部固定提示）、恢复请求契约（根级与嵌套的
 // move body）、恢复失败时展示后端中文错误、空站提示
 import { describe, expect, it, vi } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Route, Routes } from 'react-router-dom'
 import { http, HttpResponse } from 'msw'
 import type { Entry } from '../api/files'
 import { TrashPage } from './TrashPage'
+import { PlayerProvider, usePlayer } from '../player/PlayerContext'
 import { renderWithProviders } from '../test/helpers'
 import { server } from '../test/msw-handlers'
 
 // 在指定 /trash 子路径下以已登录状态渲染回收站页
-// （MemoryRouter 内挂通配路由，让 useParams 能解析出回收站相对路径）
-function renderTrashPage(route: string) {
+// （MemoryRouter 内挂通配路由，让 useParams 能解析出回收站相对路径；
+//  TrashPage 依赖播放器上下文，须与 AppLayout 一致包上 PlayerProvider）
+function renderTrashPage(route: string, probe = false) {
   return renderWithProviders(
-    <Routes>
-      <Route path="/trash/*" element={<TrashPage />} />
-    </Routes>,
+    <PlayerProvider>
+      {/* 队列路径跟随用例的探针：观察播放队列内容 */}
+      {probe && <ProbePlayer />}
+      <Routes>
+        <Route path="/trash/*" element={<TrashPage />} />
+      </Routes>
+    </PlayerProvider>,
     { route, user: 'alice' },
   )
+}
+
+// 播放器探针：把最新上下文值写入外部变量（与 FilesPage.test 的同一模式）
+let latestPlayer: ReturnType<typeof usePlayer> | null = null
+function ProbePlayer() {
+  latestPlayer = usePlayer()
+  return null
 }
 
 // 构造回收站文件条目（media 置 null，大小 1 字节）
@@ -106,6 +119,25 @@ describe('回收站页', () => {
     await user.click(await screen.findByRole('button', { name: '恢复 a.mp3' }))
     // 页面直接展示该中文错误消息，不吞错
     expect(await screen.findByText('目标目录不存在')).toBeInTheDocument()
+  })
+
+  it('TestRestoreFollowsRenamedPath', async () => {
+    // 恢复时原位置已有同名文件，后端落位为改名后的路径：播放队列必须跟随 finalPath
+    trackTrashList([trashEntry('a.mp3')])
+    server.use(
+      http.post('*/api/files/move', () =>
+        HttpResponse.json([{ src: '.trash/a.mp3', ok: true, finalPath: 'a (1).mp3' }])),
+    )
+    renderTrashPage('/trash', true)
+    await screen.findByRole('button', { name: '恢复 a.mp3' })
+    // 预置队列：正在播放/暂停的该曲目原路径为 a.mp3
+    act(() => {
+      latestPlayer!.play([{ path: 'a.mp3', name: 'a.mp3', media: null }], 0)
+    })
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '恢复 a.mp3' }))
+    // 队列路径改写为实际落位路径，避免恢复后仍指向旧路径而判为缺失
+    await waitFor(() => expect(latestPlayer!.queue[0].path).toBe('a (1).mp3'))
   })
 
   it('TestBreadcrumbEncodesSpecialChars', async () => {

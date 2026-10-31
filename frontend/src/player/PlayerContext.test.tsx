@@ -80,6 +80,35 @@ describe('播放器上下文', () => {
     expect(rp.player.current).toBe(trackA)
   })
 
+  it('TestRelocatePathsFollowsRenameAndDirectoryMove', () => {
+    const rp = renderPlayer()
+    // 队列构成：被改名文件、位于被移动目录内的文件、以及前缀相似但不属于该目录的文件
+    const nested: Track = { path: '专辑/1.mp3', name: '1.mp3', media: null }
+    const sibling: Track = { path: '专辑2/2.mp3', name: '2.mp3', media: null }
+    act(() => { rp.player.play([trackA, nested, sibling], 0) })
+
+    // 单文件重命名：仅命中项改写，当前曲目与音频源同步到新路径
+    act(() => { rp.player.relocatePaths('a.mp3', 'a-改名.mp3') })
+    expect(rp.player.queue.map((t) => t.path))
+      .toEqual(['a-改名.mp3', '专辑/1.mp3', '专辑2/2.mp3'])
+    expect(rp.player.current?.path).toBe('a-改名.mp3')
+    expect(document.querySelector('audio')!.getAttribute('src')).toBe(streamUrl('a-改名.mp3'))
+
+    // 目录移动：目录前缀下的项全部跟随；"专辑2" 前缀相似但不受影响
+    act(() => { rp.player.relocatePaths('专辑', '新目录') })
+    expect(rp.player.queue.map((t) => t.path))
+      .toEqual(['a-改名.mp3', '新目录/1.mp3', '专辑2/2.mp3'])
+
+    // 未命中的移动不改变队列
+    act(() => { rp.player.relocatePaths('无关目录', '其他目录') })
+    expect(rp.player.queue.map((t) => t.path))
+      .toEqual(['a-改名.mp3', '新目录/1.mp3', '专辑2/2.mp3'])
+
+    // 持久化快照同步更新，刷新后仍指向新路径
+    expect((readSaved().queue as Array<{ path: string }>).map((t) => t.path))
+      .toEqual(['a-改名.mp3', '新目录/1.mp3', '专辑2/2.mp3'])
+  })
+
   it('TestNextOrdered', () => {
     const rp = renderPlayer()
     act(() => { rp.player.play([trackA, trackB], 0) })

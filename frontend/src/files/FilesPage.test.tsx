@@ -499,4 +499,53 @@ describe('目录浏览页 · 文件操作', () => {
     // 契约断言：body {paths:["a/f1.txt"],destDir:"b"}
     await waitFor(() => expect(bodies).toEqual([{ paths: ['a/f1.txt'], destDir: 'b' }]))
   })
+
+  it('TestRenameFollowsQueue', async () => {
+    // 重命名正在播放的曲目：成功后播放队列中的路径必须跟随为新路径
+    const { paths } = trackEntries([fileEntry('旧.mp3')])
+    server.use(
+      http.post('*/api/files/rename', () =>
+        HttpResponse.json({ path: 'a/新 名.mp3' })),
+    )
+    renderFilesPage('/files/a', true)
+    await screen.findByText('旧.mp3')
+    // 预置队列：命中项之外再放一首，断言只改写命中项
+    act(() => {
+      latestPlayer!.play([
+        { path: 'a/旧.mp3', name: '旧.mp3', media: null },
+        { path: 'a/其他.mp3', name: '其他.mp3', media: null },
+      ], 0)
+    })
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '重命名 旧.mp3' }))
+    const input = screen.getByLabelText('新名称')
+    await user.clear(input)
+    await user.type(input, '新 名.mp3')
+    await user.click(screen.getByRole('button', { name: '确定' }))
+    // 队列路径跟随新路径（含空格原样保留），未命中的曲目不受影响
+    await waitFor(() => expect(latestPlayer!.queue[0].path).toBe('a/新 名.mp3'))
+    expect(latestPlayer!.queue[1].path).toBe('a/其他.mp3')
+    // 列表照常刷新
+    await waitFor(() => expect(paths).toEqual(['a', 'a']))
+  })
+
+  it('TestMoveFollowsQueue', async () => {
+    // 移动正在播放的曲目：队列路径必须跟随实际落位路径（finalPath）
+    trackEntries([fileEntry('f1.mp3')])
+    server.use(
+      http.post('*/api/files/move', () =>
+        HttpResponse.json([{ src: 'a/f1.mp3', ok: true, finalPath: 'b/f1.mp3' }])),
+    )
+    renderFilesPage('/files/a', true)
+    await screen.findByText('f1.mp3')
+    act(() => {
+      latestPlayer!.play([{ path: 'a/f1.mp3', name: 'f1.mp3', media: null }], 0)
+    })
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('checkbox', { name: '选择 f1.mp3' }))
+    await user.click(screen.getByRole('button', { name: '移动' }))
+    await user.type(screen.getByLabelText('目标目录'), 'b')
+    await user.click(screen.getByRole('button', { name: '确定' }))
+    await waitFor(() => expect(latestPlayer!.queue[0].path).toBe('b/f1.mp3'))
+  })
 })
