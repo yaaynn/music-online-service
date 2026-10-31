@@ -99,6 +99,55 @@ describe('收藏页', () => {
     expect(screen.getByRole('button', { name: '取消收藏歌曲' })).toBeInTheDocument()
   })
 
+  it('TestTrackMetadataFromLibrary', async () => {
+    // 收藏快照只有曲名，歌手/专辑应从音乐库按 path 补齐
+    useFavorites({ track: [trackFavorite] })
+    server.use(http.get('*/api/library', () => HttpResponse.json({
+      scannedAt: T,
+      trackCount: 1,
+      albums: [{
+        album: '专辑A',
+        artist: '歌手甲',
+        coverPath: null,
+        tracks: [{
+          path: 'a/1.mp3',
+          name: '1.mp3',
+          // 单曲标签为空，歌手/专辑只能从专辑分组补齐（与真实无标签文件一致）
+          media: { title: '第一首', artist: '', album: '', hasCover: false },
+        }],
+      }],
+      artists: [{ artist: '歌手甲', trackCount: 1 }],
+    })))
+    renderPage()
+
+    // 歌曲行展示补全后的歌手
+    expect(await screen.findByText('歌手甲')).toBeInTheDocument()
+
+    const user = userEvent.setup()
+    // 整组播放使用音乐库元数据（含专辑）
+    await user.click(screen.getByRole('button', { name: '播放全部' }))
+    expect(latestPlayer?.current?.media?.album).toBe('专辑A')
+
+    // 添加到歌单提交体也应带上歌手与专辑
+    server.use(http.get('*/api/playlists', () => HttpResponse.json({
+      playlists: [{ id: 5, name: '通勤', count: 0, createdAt: T, updatedAt: T }],
+    })))
+    // 用对象持有请求体：避免 TS 把只在回调里赋值的 let 变量窄化为 never
+    const captured: { body: { items: Array<Record<string, string>> } | null } = { body: null }
+    server.use(http.post('*/api/playlists/5/items', async ({ request }) => {
+      captured.body = await request.json() as { items: Array<Record<string, string>> }
+      return HttpResponse.json({
+        id: 5, name: '通勤', count: 1, createdAt: T, updatedAt: T, items: [],
+      })
+    }))
+    await user.click(screen.getByRole('button', { name: '添加到歌单' }))
+    await user.click(await screen.findByRole('button', { name: /通勤/ }))
+    await waitFor(() => {
+      expect(captured.body?.items[0].artist).toBe('歌手甲')
+    })
+    expect(captured.body?.items[0].album).toBe('专辑A')
+  })
+
   it('TestAddToPlaylistDialog', async () => {
     useFavorites({ track: [trackFavorite] })
     server.use(http.get('*/api/playlists', () => HttpResponse.json({

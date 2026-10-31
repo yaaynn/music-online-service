@@ -52,14 +52,45 @@ export function FavoritesPage() {
   }, [])
 
   useEffect(() => {
-    // 歌曲标签页不需要音乐库；已有数据或正在加载/失败时不重复请求
-    if (tab === 'track') return
+    // 三个标签页都依赖音乐库：歌曲页用它补齐歌手/专辑，专辑/歌手页用它解析曲目
+    // 已有数据或正在加载/失败时不重复请求（失败后由错误提示里的重试按钮触发）
     if (library !== null || libraryLoading || libraryError !== '') return
     void loadLibrary()
-  }, [tab, library, libraryLoading, libraryError, loadLibrary])
+  }, [library, libraryLoading, libraryError, loadLibrary])
 
-  // 歌曲收藏的完整播放队列
-  const trackQueue = useMemo(() => favorites.track.map(favoriteToTrack), [favorites.track])
+  // 曲目路径 → 曲目与所属专辑分组：单曲标签可能为空，用分组上的专辑/歌手兜底
+  const trackMeta = useMemo(() => {
+    const map = new Map<string, { track: LibraryTrack; album: string; artist: string }>()
+    if (library === null) return map
+    for (const album of library.albums) {
+      for (const track of album.tracks) {
+        map.set(track.path, {
+          track,
+          album: track.media.album || album.album,
+          artist: track.media.artist || album.artist,
+        })
+      }
+    }
+    return map
+  }, [library])
+
+  // 歌曲收藏的完整播放队列：优先使用音乐库的实时元数据（含分组兜底），缺失时回退收藏快照
+  const trackQueue = useMemo(
+    () => favorites.track.map((f) => {
+      const meta = trackMeta.get(f.path)
+      if (meta === undefined) return favoriteToTrack(f)
+      return {
+        path: meta.track.path,
+        name: meta.track.name,
+        media: {
+          ...meta.track.media,
+          album: meta.album,
+          artist: meta.artist,
+        },
+      }
+    }),
+    [favorites.track, trackMeta],
+  )
 
   // 按「专辑名 + 歌手」在音乐库中找曲目
   const albumTracks = useCallback((album: string, artist: string): LibraryTrack[] => {
@@ -154,7 +185,10 @@ export function FavoritesPage() {
       {tab === 'track' && favorites.track.length > 0 && (
         <div className="favorites-track-list">
           {favorites.track.map((f, index) => {
-            const title = f.title || f.name
+            // 收藏快照只有曲名；歌手与专辑从音乐库按 path 补齐（优先单曲标签，缺失时用分组值）
+            const meta = trackMeta.get(f.path)
+            const title = meta?.track.media.title || f.title || f.name
+            const artist = meta?.artist ?? ''
             return (
               <div className="favorites-track" key={f.path}>
                 <button
@@ -164,14 +198,16 @@ export function FavoritesPage() {
                 >
                   <span className="playlist-track-index">{index + 1}</span>
                   <span className="playlist-track-title">{title}</span>
+                  {artist !== '' && <span className="playlist-track-artist">{artist}</span>}
                 </button>
                 <FavoriteTrackButton track={{ path: f.path, name: f.name, title: f.title }} />
                 <AddToPlaylistButton track={{
                   path: f.path,
-                  name: f.name,
-                  title: f.title,
-                  artist: '',
-                  album: '',
+                  name: meta?.track.name ?? f.name,
+                  title: meta?.track.media.title ?? f.title,
+                  // 加入歌单时补齐歌手/专辑，避免歌单详情显示"未知歌手"
+                  artist,
+                  album: meta?.album ?? '',
                 }} />
               </div>
             )
