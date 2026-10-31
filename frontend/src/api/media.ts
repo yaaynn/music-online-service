@@ -53,3 +53,22 @@ export interface LyricsResult {
 export function fetchLyrics(path: string): Promise<LyricsResult> {
   return api<LyricsResult>(`/api/media/lyrics?path=${encodeURIComponent(path)}`)
 }
+
+// 文件存在性探测超时：网络挂起时也要在有限时间内回落到其他错误分支，不阻塞反馈
+const PROBE_TIMEOUT_MS = 3000
+
+// 探测媒体流是否已不存在：HEAD 流地址，404 视为文件被删除/移动。
+// 其他状态、网络异常或超时一律按「不是缺失」处理，交给调用方的格式错误兜底，避免误报。
+// 音频与视频播放器共用该判定，保证两类媒体的失效提示一致。
+export async function probeMissingFile(path: string): Promise<boolean> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => { controller.abort() }, PROBE_TIMEOUT_MS)
+  try {
+    const resp = await fetch(streamUrl(path), { method: 'HEAD', signal: controller.signal })
+    return resp.status === 404
+  } catch {
+    return false
+  } finally {
+    clearTimeout(timer)
+  }
+}

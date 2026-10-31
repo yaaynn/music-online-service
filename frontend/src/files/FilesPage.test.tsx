@@ -2,11 +2,12 @@
 // 特殊字符文件名（引号/空格/前导点）、空目录与错误分支、播放接入（音频入队/视频模态），
 // 以及文件操作（新建文件夹/重命名/多选进回收站/批量移动）的请求契约与 UI 反馈
 import { describe, expect, it, vi } from 'vitest'
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Route, Routes } from 'react-router-dom'
 import { http, HttpResponse } from 'msw'
 import { streamUrl } from '../api/media'
+import { downloadUrl } from '../api/files'
 import type { Entry } from '../api/files'
 import { FilesPage } from './FilesPage'
 import { PlayerProvider, usePlayer } from '../player/PlayerContext'
@@ -249,6 +250,53 @@ describe('目录浏览页 · 播放接入', () => {
     // 点击关闭按钮 → 模态卸载，video 元素移除（停止播放）
     await user.click(screen.getByRole('button', { name: '关闭' }))
     expect(document.querySelector('video')).toBeNull()
+  })
+
+  it('TestVideoMissingFileShowsNotice', async () => {
+    // 视频文件已被删除或移动：HEAD 探测返回 404
+    server.use(
+      http.get('*/api/files', () =>
+        HttpResponse.json([
+          { name: 'b.mp4', isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z', media: null },
+        ])),
+      http.head('*/api/media/stream', () => new HttpResponse(null, { status: 404 })),
+    )
+    renderFilesPage('/files')
+    const user = userEvent.setup()
+    // 点视频行的播放按钮 → 打开模态，再模拟浏览器加载失败派发的 error 事件
+    const row = (await screen.findByText('b.mp4')).closest('tr')!
+    await user.click(within(row).getByRole('button', { name: '播放' }))
+    const video = document.querySelector('video')!
+    act(() => { video.dispatchEvent(new Event('error')) })
+    // 异步探测完成后切换为缺失提示：包含文件名与完整路径
+    expect(await screen.findByText(/文件已不存在/)).toBeInTheDocument()
+    expect(screen.getByText(/：b\.mp4/)).toBeInTheDocument()
+    // 不再误报格式问题，也不提供无效的下载链接
+    expect(screen.queryByText(/该格式无法在线播放/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: '下载该文件' })).not.toBeInTheDocument()
+    // 失败的 video 元素已移除，不会继续后台加载
+    expect(document.querySelector('video')).toBeNull()
+  })
+
+  it('TestVideoFormatErrorShowsDownload', async () => {
+    // HEAD 探测默认返回 200（文件存在）：按格式不支持处理，沿用下载兜底
+    server.use(
+      http.get('*/api/files', () =>
+        HttpResponse.json([
+          { name: 'b.mp4', isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z', media: null },
+        ])),
+    )
+    renderFilesPage('/files')
+    const user = userEvent.setup()
+    const row = (await screen.findByText('b.mp4')).closest('tr')!
+    await user.click(within(row).getByRole('button', { name: '播放' }))
+    const video = document.querySelector('video')!
+    act(() => { video.dispatchEvent(new Event('error')) })
+    // 探测结果为文件存在 → 展示格式不支持文案与下载链接
+    expect(await screen.findByText(/该格式无法在线播放/)).toBeInTheDocument()
+    const link = screen.getByRole('link', { name: '下载该文件' })
+    expect(link).toHaveAttribute('href', downloadUrl('b.mp4'))
+    expect(screen.queryByText(/文件已不存在/)).not.toBeInTheDocument()
   })
 
   it('TestVideoPlayPausesAudio', async () => {

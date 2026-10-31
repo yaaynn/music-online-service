@@ -5,7 +5,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { ReactNode } from 'react'
 import type { MediaInfo } from '../api/files'
 import { downloadUrl } from '../api/files'
-import { streamUrl } from '../api/media'
+import { probeMissingFile, streamUrl } from '../api/media'
 import { ensureAuthorized } from '../api/client'
 
 // 播放队列中的单曲：path 用于拼流/封面/下载地址，name 兜底展示，media 为后端解析的标签
@@ -58,24 +58,6 @@ const STORAGE_KEY = 'mos:player'
 
 // 合法的播放模式集合：用于恢复时校验持久化内容
 const PLAY_MODES: PlayMode[] = ['ordered', 'loop', 'shuffle']
-
-// 播放错误判定超时：网络挂起时也要在有限时间内回落到「格式不支持」提示，不阻塞反馈
-const PROBE_TIMEOUT_MS = 3000
-
-// 探测曲目流是否已不存在：HEAD 流地址，404 视为文件被删除/移动。
-// 其他状态、网络异常或超时一律按「不是缺失」处理，交给原有的格式错误兜底，避免误报。
-async function probeMissingFile(path: string): Promise<boolean> {
-  const controller = new AbortController()
-  const timer = setTimeout(() => { controller.abort() }, PROBE_TIMEOUT_MS)
-  try {
-    const resp = await fetch(streamUrl(path), { method: 'HEAD', signal: controller.signal })
-    return resp.status === 404
-  } catch {
-    return false
-  } finally {
-    clearTimeout(timer)
-  }
-}
 
 // 持久化快照形状：严格只有 queue/index/mode/position 四个字段（duration 不入库）
 interface PersistedState {
