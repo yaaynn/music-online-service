@@ -97,15 +97,21 @@ func run(configPath string) error {
 	// 同步在文件落盘之后尽力执行，失败只告警，不回滚已完成的文件操作。
 	fileMutator := files.NewMutator(cfg.StorageDir)
 	fileMutator.SetPathSyncer(collectionPathSync{store: collections})
+	// 分片上传管理器：Complete 成功后同样需要让音乐库缓存失效
+	uploadManager := files.NewUploadManager(cfg.StorageDir, cfg.CacheDir)
 	filesH := files.NewHandler(
 		cfg.StorageDir,
 		tagger.Lookup, // CachedTagger.Lookup 恰好满足 files.TagLookup 签名
 		fileMutator,
-		files.NewUploadManager(cfg.StorageDir, cfg.CacheDir),
+		uploadManager,
 	)
 	mediaH := media.NewHandler(cfg.StorageDir, tagger)
 	// 音乐库扫描：复用同一 tagger 的标签缓存，避免重复解析
 	libraryH := library.NewHandler(cfg.StorageDir, tagger)
+	// 文件内容变化后立即让音乐库缓存失效：下次进入音乐库/收藏页即重新扫描，
+	// 不再依赖 60 秒缓存过期或手动点「刷新」（上传/改名/移动/删除/恢复均覆盖）
+	fileMutator.SetChangeNotifier(libraryH.Invalidate)
+	uploadManager.SetChangeNotifier(libraryH.Invalidate)
 	// 歌单与收藏：处理器内部按完整 /api 路径自行路由
 	collectionH := collection.NewHandler(collections)
 

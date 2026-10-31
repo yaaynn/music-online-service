@@ -36,8 +36,9 @@ type PathSyncer interface {
 
 // Mutator 持有存储根目录，提供文件变更操作；自身无可变状态，可并发使用。
 type Mutator struct {
-	root string
-	sync PathSyncer // 可选的外部引用同步器，nil 时不同步
+	root    string
+	sync    PathSyncer // 可选的外部引用同步器，nil 时不同步
+	changed func()     // 可选的"文件内容已变化"通知（用于让音乐库缓存失效），nil 时忽略
 }
 
 // NewMutator 创建以 root 为存储根的变更器。root 可为相对路径，
@@ -50,6 +51,21 @@ func NewMutator(root string) *Mutator {
 // 未调用时不同步，行为与之前完全一致。
 func (m *Mutator) SetPathSyncer(s PathSyncer) {
 	m.sync = s
+}
+
+// SetChangeNotifier 注入"文件内容已变化"通知（如让音乐库缓存立即失效）。
+// 只在装配期调用一次；未调用时行为与之前完全一致。
+func (m *Mutator) SetChangeNotifier(fn func()) {
+	m.changed = fn
+}
+
+// notifyChanged 通知外部缓存文件内容已变化。
+// 失败与否不影响文件操作本身：通知方只做缓存失效这类幂等动作。
+func (m *Mutator) notifyChanged() {
+	if m.changed == nil {
+		return
+	}
+	m.changed()
 }
 
 // notifyRelocated 通知外部引用跟随路径变化。
@@ -146,6 +162,8 @@ func (m *Mutator) Rename(rel, newName string) (string, error) {
 	}
 	// 文件已落位：同步歌单/收藏中的路径引用（失败仅告警）
 	m.notifyRelocated(rel, newRel)
+	// 外置引用同步后，再通知音乐库等缓存失效（改名会改变扫描结果中的路径）
+	m.notifyChanged()
 	return newRel, nil
 }
 
@@ -156,6 +174,8 @@ func (m *Mutator) Rename(rel, newName string) (string, error) {
 func (m *Mutator) Move(srcs []string, destDir string) []MoveResult {
 	// 预分配并保证空入参也返回 []（JSON 数组）而非 null
 	results := make([]MoveResult, 0, len(srcs))
+	// 是否至少成功移动一项：批量结束后统一通知缓存失效
+	changed := false
 	for _, src := range srcs {
 		finalRel, err := m.moveOne(src, destDir)
 		if err != nil {
@@ -166,6 +186,11 @@ func (m *Mutator) Move(srcs []string, destDir string) []MoveResult {
 		results = append(results, MoveResult{Src: src, Ok: true, FinalPath: finalRel})
 		// 落位成功后同步歌单/收藏引用（批量冲突时的实际落位路径已由 finalRel 给出）
 		m.notifyRelocated(src, finalRel)
+		changed = true
+	}
+	// 一次批量操作只需让缓存失效一次：无论移动了几项，扫描结果都需重新生成
+	if changed {
+		m.notifyChanged()
 	}
 	return results
 }

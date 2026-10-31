@@ -13,6 +13,43 @@ import (
 	"testing"
 )
 
+// TestUploadCompleteNotifiesChange 验证 Complete 成功落位后才触发缓存失效通知：
+// 缺块失败不通知，补块重试成功后通知一次。
+func TestUploadCompleteNotifiesChange(t *testing.T) {
+	root := t.TempDir()
+	cache := t.TempDir()
+	m := NewUploadManager(root, cache)
+	calls := 0
+	m.SetChangeNotifier(func() { calls++ })
+
+	id, err := m.Init("music", "notify.mp3", 2)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	// 缺 1 号片：complete 失败，文件未落位，不应通知
+	if err := m.WriteChunk(id, 0, strings.NewReader("AAA")); err != nil {
+		t.Fatalf("写分片 0: %v", err)
+	}
+	if _, err := m.Complete(id, "", ""); err == nil {
+		t.Fatal("缺块 complete 应报错")
+	}
+	if calls != 0 {
+		t.Fatalf("上传失败不应通知，实际 %d", calls)
+	}
+
+	// 补块后 complete 成功 → 通知 1 次
+	if err := m.WriteChunk(id, 1, strings.NewReader("BBB")); err != nil {
+		t.Fatalf("写分片 1: %v", err)
+	}
+	if _, err := m.Complete(id, "", ""); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("落位成功后应通知 1 次，实际 %d", calls)
+	}
+}
+
 // TestUploadEndToEnd 验证分片上传的完整闭环（简报钉死的取值）：
 // init(path="music",filename="x.mp3",totalChunks=3) → 乱序写 chunk 2/0/1
 // （"CCC"/"AAA"/"BBB"）→ complete（path/filename 均缺省，回退 init 值）→

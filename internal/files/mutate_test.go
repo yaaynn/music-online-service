@@ -35,6 +35,50 @@ func postJSON(h http.Handler, path, body string) *httptest.ResponseRecorder {
 	return rec
 }
 
+// TestChangeNotifier 验证文件变更成功后触发缓存失效通知：
+// 改名成功、批量移动至少一项成功、移入回收站成功各通知一次；
+// 全部失败的操作不通知，避免无意义的缓存清空。
+func TestChangeNotifier(t *testing.T) {
+	root := t.TempDir()
+	m := NewMutator(root)
+	calls := 0
+	m.SetChangeNotifier(func() { calls++ })
+
+	// 改名成功 → 通知 1 次
+	mustWrite(t, root, "a.txt", "a")
+	if _, err := m.Rename("a.txt", "b.txt"); err != nil {
+		t.Fatalf("Rename: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("改名成功后应通知 1 次，实际 %d", calls)
+	}
+
+	// 批量移动：一项成功、一项失败 → 整批只通知 1 次
+	if err := m.Mkdir("sub"); err != nil {
+		t.Fatalf("Mkdir: %v", err)
+	}
+	results := m.Move([]string{"b.txt", "missing.txt"}, "sub")
+	if len(results) != 2 || !results[0].Ok || results[1].Ok {
+		t.Fatalf("移动结果异常: %+v", results)
+	}
+	if calls != 2 {
+		t.Fatalf("批量移动有成功项时应通知 1 次（累计 2），实际 %d", calls)
+	}
+
+	// 全部失败 → 不通知
+	m.Move([]string{"missing2.txt"}, "sub")
+	if calls != 2 {
+		t.Fatalf("全部失败不应通知，实际累计 %d", calls)
+	}
+
+	// 移入回收站成功 → 通知 1 次
+	mustWrite(t, root, "trash.txt", "t")
+	m.Trash([]string{"trash.txt"})
+	if calls != 3 {
+		t.Fatalf("移入回收站后应通知 1 次（累计 3），实际 %d", calls)
+	}
+}
+
 // TestMkdir 验证 Mkdir 的核心行为：
 // 多级目录一次创建成功；重复创建同路径报错（handler 据此转 409）；
 // 穿越路径包裹 ErrInvalidPath（handler 转 400）。

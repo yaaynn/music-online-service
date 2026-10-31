@@ -13,23 +13,21 @@ import (
 //   - GET /api/library          返回音乐库扫描与聚合结果；
 //     refresh=1 强制重扫，其余取值（含缺省）命中 60 秒进程内缓存
 //
+// 返回 *Handler 以便装配方在文件变化时调用 Invalidate 立即失效缓存。
 // 鉴权由装配方统一处理：main.go 已把本处理器挂到受保护子 mux，
 // 全局 auth.RequireAuth 中间件（/api/ 前缀）已生效，本包不重复鉴权。
-func NewHandler(root string, tagger TagLookup) http.Handler {
-	h := newHandler(root, tagger)
-	mux := http.NewServeMux()
-	mux.Handle("GET /api/library", h)
-	return mux
+func NewHandler(root string, tagger TagLookup) *Handler {
+	return newHandler(root, tagger)
 }
 
-// newHandler 构造内部 handler 实例（测试可直接访问未导出字段）。
-func newHandler(root string, tagger TagLookup) *handler {
-	return &handler{scan: newScanner(root, tagger)}
+// newHandler 构造处理器实例（测试可直接访问未导出字段）。
+func newHandler(root string, tagger TagLookup) *Handler {
+	return &Handler{scan: newScanner(root, tagger)}
 }
 
-// handler 是 GET /api/library 的实现：
+// Handler 是 GET /api/library 的实现：
 // 用互斥锁把扫描串行化，避免并发请求重复扫盘（缓存击穿）。
-type handler struct {
+type Handler struct {
 	scan *scanner
 
 	mu       sync.Mutex // 保护 cached/cachedAt，并串行化扫描
@@ -37,11 +35,20 @@ type handler struct {
 	cachedAt time.Time  // 该结果对应的扫描起始时刻
 }
 
+// Invalidate 清空缓存，使下一次请求重新扫描。
+// 文件上传/改名/移动/移入回收站/恢复后由装配方调用，
+// 避免最长 60 秒内继续返回陈旧扫描结果（前端因此无需手动刷新）。
+func (h *Handler) Invalidate() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.cached = nil
+}
+
 // ServeHTTP 处理音乐库请求：
 //   - 缓存新鲜且非 refresh=1 → 直接返回缓存结果（scannedAt 保持首次时间）；
 //   - 否则执行扫描并刷新缓存；
 //   - 文件数超限 → 400；其余扫描失败 → 500。
-func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 仅 refresh=1 触发强制重扫，其余取值（含 refresh=0）均走缓存
 	refresh := r.URL.Query().Get("refresh") == "1"
 

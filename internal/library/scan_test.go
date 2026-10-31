@@ -388,6 +388,48 @@ func TestHandlerCache(t *testing.T) {
 	}
 }
 
+// TestHandlerInvalidate 验证文件变化后 Invalidate 立即清空缓存：
+// 不等待 60 秒 TTL，下一次请求即重新扫描并看到新文件。
+func TestHandlerInvalidate(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "a.mp3", []byte("1"))
+
+	tg := &mapTagger{tags: map[string]*media.MediaInfo{}}
+	h := newHandler(root, tg)
+	// 固定时钟：确保"缓存仍新鲜"是测试前提，而不是碰巧没到期
+	now := time.Unix(1700000000, 0)
+	h.scan.now = func() time.Time { return now }
+
+	// 首次请求：缓存 1 首
+	res1, code := getLibrary(t, h, "/api/library")
+	if code != http.StatusOK {
+		t.Fatalf("首次请求应 200，实际 %d", code)
+	}
+	if res1.TrackCount != 1 {
+		t.Fatalf("首次扫描应为 1 首，实际 %d", res1.TrackCount)
+	}
+
+	// 模拟上传落位：新增文件，但时钟未前进且未失效 → 仍返回旧结果
+	writeFile(t, root, "b.mp3", []byte("2"))
+	res2, code := getLibrary(t, h, "/api/library")
+	if code != http.StatusOK {
+		t.Fatalf("缓存请求应 200，实际 %d", code)
+	}
+	if res2.TrackCount != 1 {
+		t.Fatalf("失效前应命中缓存（1 首），实际 %d", res2.TrackCount)
+	}
+
+	// 文件变更通知触发失效：下一次请求跳过缓存，扫描到 2 首
+	h.Invalidate()
+	res3, code := getLibrary(t, h, "/api/library")
+	if code != http.StatusOK {
+		t.Fatalf("失效后请求应 200，实际 %d", code)
+	}
+	if res3.TrackCount != 2 {
+		t.Fatalf("失效后应重扫到 2 首，实际 %d", res3.TrackCount)
+	}
+}
+
 // TestHandlerTooManyFiles 验证文件数超限时返回 400 与契约消息。
 func TestHandlerTooManyFiles(t *testing.T) {
 	root := t.TempDir()

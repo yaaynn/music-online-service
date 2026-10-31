@@ -65,5 +65,9 @@ func (m *Mutator) Trash(srcs []string) []MoveResult {
 	}
 	// 文件已移入回收站：清理歌单/收藏中指向这些路径的引用（失败仅告警）
 	m.notifyRemoved(removed)
+	// 有文件真正离开存储区时，音乐库扫描结果随之变化，通知缓存失效
+	if len(removed) > 0 {
+		m.notifyChanged()
+	}
 	return results
 }

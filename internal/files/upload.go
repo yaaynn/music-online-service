@@ -39,9 +39,25 @@ type uploadMeta struct {
 //     半截数据，也防止两个 complete 并发拼装同一任务产生交错写入。
 //     各任务按 id 天然分目录互不干扰，锁是管理器级的粗粒度实现（P0 取舍）。
 type UploadManager struct {
-	mu   sync.Mutex
-	root string
-	dir  string
+	mu      sync.Mutex
+	root    string
+	dir     string
+	changed func() // 可选的"文件内容已变化"通知（用于让音乐库缓存失效），nil 时忽略
+}
+
+// SetChangeNotifier 注入"文件内容已变化"通知（如让音乐库缓存立即失效）。
+// 只在装配期调用一次；未调用时行为与之前完全一致。
+func (m *UploadManager) SetChangeNotifier(fn func()) {
+	m.changed = fn
+}
+
+// notifyChanged 通知外部缓存文件内容已变化。
+// 通知方只做缓存失效这类幂等动作，失败与否不影响已落位的文件。
+func (m *UploadManager) notifyChanged() {
+	if m.changed == nil {
+		return
+	}
+	m.changed()
 }
 
 // NewUploadManager 创建分片上传管理器：
@@ -257,6 +273,9 @@ func (m *UploadManager) Complete(id, path, filename string) (string, error) {
 	// 成功后清理任务目录（分片与 meta 一并删除）；
 	// 清理失败不影响已落位的文件，忽略错误即可
 	_ = os.RemoveAll(upDir)
+
+	// 新文件已原子落位：通知音乐库等缓存失效，下次扫描才能看到它
+	m.notifyChanged()
 
 	// 反推相对存储根的落位路径，作为 {"path":...} 响应值
 	absRoot, err := filepath.Abs(m.root)
