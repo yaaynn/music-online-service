@@ -315,3 +315,155 @@ func TestFavorites(t *testing.T) {
 		t.Fatalf("取消后歌曲收藏应为空，实际: %+v", items)
 	}
 }
+
+// TestRemovePaths 验证文件删除后的引用清理：
+// 命中自身与目录前缀，无关路径保留，专辑/歌手收藏不受影响，多账号同步清理。
+func TestRemovePaths(t *testing.T) {
+	s := openTestStore(t)
+
+	// 两个账号各建一个歌单，同一目录下放两首曲目
+	var details []*Detail
+	for _, user := range []string{"alice", "bob"} {
+		pl, err := s.CreatePlaylist(user, "通勤")
+		if err != nil {
+			t.Fatalf("%s CreatePlaylist: %v", user, err)
+		}
+		detail, err := s.AddItems(user, pl.ID, []ItemInput{
+			{Path: "专辑A/1.mp3", Name: "1.mp3"},
+			{Path: "专辑A/2.mp3", Name: "2.mp3"},
+			{Path: "专辑B/3.mp3", Name: "3.mp3"},
+		})
+		if err != nil {
+			t.Fatalf("%s AddItems: %v", user, err)
+		}
+		details = append(details, detail)
+
+		// 歌曲收藏命中、专辑与歌手收藏不应受影响
+		for _, in := range []FavoriteInput{
+			{Kind: KindTrack, Path: "专辑A/1.mp3", Name: "1.mp3"},
+			{Kind: KindTrack, Path: "专辑B/3.mp3", Name: "3.mp3"},
+			{Kind: KindAlbum, Album: "专辑A", Artist: "歌手", Name: "专辑A"},
+			{Kind: KindArtist, Artist: "歌手", Name: "歌手"},
+		} {
+			if err := s.AddFavorite(user, in); err != nil {
+				t.Fatalf("%s AddFavorite(%s): %v", user, in.Kind, err)
+			}
+		}
+	}
+
+	// 删除整个「专辑A」目录
+	if err := s.RemovePaths([]string{"专辑A"}); err != nil {
+		t.Fatalf("RemovePaths: %v", err)
+	}
+
+	// 两个账号的歌单都应只剩「专辑B/3.mp3」，计数同步更新
+	for i, user := range []string{"alice", "bob"} {
+		detail, err := s.GetPlaylist(user, details[i].ID)
+		if err != nil {
+			t.Fatalf("%s GetPlaylist: %v", user, err)
+		}
+		if detail.Count != 1 || len(detail.Items) != 1 || detail.Items[0].Path != "专辑B/3.mp3" {
+			t.Fatalf("%s 清理后歌单异常: %+v", user, detail.Items)
+		}
+
+		tracks, err := s.ListFavorites(user, KindTrack)
+		if err != nil {
+			t.Fatalf("%s ListFavorites(track): %v", user, err)
+		}
+		if len(tracks) != 1 || tracks[0].Path != "专辑B/3.mp3" {
+			t.Fatalf("%s 清理后歌曲收藏异常: %+v", user, tracks)
+		}
+		// 专辑/歌手收藏只存名称快照，必须保留
+		if albums, _ := s.ListFavorites(user, KindAlbum); len(albums) != 1 {
+			t.Fatalf("%s 专辑收藏不应被清理，实际: %+v", user, albums)
+		}
+		if artists, _ := s.ListFavorites(user, KindArtist); len(artists) != 1 {
+			t.Fatalf("%s 歌手收藏不应被清理，实际: %+v", user, artists)
+		}
+	}
+
+	// 前缀边界：删除 "专辑" 不应命中 "专辑A"/"专辑B"
+	if err := s.RemovePaths([]string{"专辑"}); err != nil {
+		t.Fatalf("RemovePaths(专辑): %v", err)
+	}
+	detail, err := s.GetPlaylist("alice", details[0].ID)
+	if err != nil {
+		t.Fatalf("前缀边界后 GetPlaylist: %v", err)
+	}
+	if detail.Count != 1 || detail.Items[0].Path != "专辑B/3.mp3" {
+		t.Fatalf("前缀边界判断异常: %+v", detail.Items)
+	}
+}
+
+// TestRelocatePaths 验证文件移动/重命名后的引用跟随：
+// 文件与目录前缀都改写，无关路径保留，专辑/歌手收藏不受影响。
+func TestRelocatePaths(t *testing.T) {
+	s := openTestStore(t)
+
+	pl, err := s.CreatePlaylist("alice", "通勤")
+	if err != nil {
+		t.Fatalf("CreatePlaylist: %v", err)
+	}
+	if _, err := s.AddItems("alice", pl.ID, []ItemInput{
+		{Path: "旧目录/1.mp3", Name: "1.mp3"},
+		{Path: "旧目录/子目录/2.mp3", Name: "2.mp3"},
+		{Path: "旧目录X/3.mp3", Name: "3.mp3"},
+	}); err != nil {
+		t.Fatalf("AddItems: %v", err)
+	}
+	for _, in := range []FavoriteInput{
+		{Kind: KindTrack, Path: "旧目录/1.mp3", Name: "1.mp3"},
+		{Kind: KindAlbum, Album: "旧目录", Artist: "歌手", Name: "旧目录"},
+	} {
+		if err := s.AddFavorite("alice", in); err != nil {
+			t.Fatalf("AddFavorite(%s): %v", in.Kind, err)
+		}
+	}
+
+	// 整个目录改名
+	if err := s.RelocatePaths("旧目录", "新目录"); err != nil {
+		t.Fatalf("RelocatePaths: %v", err)
+	}
+
+	detail, err := s.GetPlaylist("alice", pl.ID)
+	if err != nil {
+		t.Fatalf("GetPlaylist: %v", err)
+	}
+	// 顺序与计数不变，路径按目录前缀级联改写；同前缀无关路径保持原样
+	want := []string{"新目录/1.mp3", "新目录/子目录/2.mp3", "旧目录X/3.mp3"}
+	if detail.Count != len(want) {
+		t.Fatalf("迁移后计数异常: %d", detail.Count)
+	}
+	for i, p := range want {
+		if detail.Items[i].Path != p {
+			t.Fatalf("条目 %d 路径为 %q，期望 %q", i, detail.Items[i].Path, p)
+		}
+	}
+
+	tracks, err := s.ListFavorites("alice", KindTrack)
+	if err != nil {
+		t.Fatalf("ListFavorites(track): %v", err)
+	}
+	if len(tracks) != 1 || tracks[0].Path != "新目录/1.mp3" {
+		t.Fatalf("歌曲收藏未跟随路径: %+v", tracks)
+	}
+	// 专辑收藏是名称快照，不随路径改写
+	if albums, _ := s.ListFavorites("alice", KindAlbum); len(albums) != 1 || albums[0].Album != "旧目录" {
+		t.Fatalf("专辑收藏不应被改写，实际: %+v", albums)
+	}
+
+	// 单文件重命名：只改写该文件，不影响兄弟路径
+	if _, err := s.AddItems("alice", pl.ID, []ItemInput{{Path: "solo.mp3", Name: "solo.mp3"}}); err != nil {
+		t.Fatalf("AddItems(solo): %v", err)
+	}
+	if err := s.RelocatePaths("solo.mp3", "solo-改名.mp3"); err != nil {
+		t.Fatalf("RelocatePaths(solo): %v", err)
+	}
+	detail, err = s.GetPlaylist("alice", pl.ID)
+	if err != nil {
+		t.Fatalf("重命名后 GetPlaylist: %v", err)
+	}
+	if got := detail.Items[len(detail.Items)-1].Path; got != "solo-改名.mp3" {
+		t.Fatalf("单文件路径未跟随，实际: %q", got)
+	}
+}

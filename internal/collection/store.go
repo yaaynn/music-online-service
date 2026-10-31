@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -534,6 +535,211 @@ func (s *Store) RemoveFavorite(username, kind, path, album, artist string) error
 	)
 	if err != nil {
 		return fmt.Errorf("取消收藏: %w", err)
+	}
+	return nil
+}
+
+// cleanRefPath 把引用路径规范化为斜杠分隔的干净相对路径。
+// 歌单与收藏保存的是相对存储根的路径，文件变更回调可能带 "./"、"a/../a" 等写法，
+// 统一清洗后才能与库内路径按同一口径比较。
+func cleanRefPath(p string) string {
+	return path.Clean(p)
+}
+
+// isUnderPath 判断 ref 是否指向 base 本身或 base 的下级路径。
+// 以 '/' 为边界判断，避免把 "a" 误命中到 "ab/1.mp3" 这类同前缀路径。
+func isUnderPath(ref, base string) bool {
+	return ref == base || strings.HasPrefix(ref, base+"/")
+}
+
+// refBases 清洗一批待处理路径并去掉空值；
+// 清洗后为 "." 的路径（根目录）不参与匹配，避免整库误删。
+func refBases(paths []string) []string {
+	bases := make([]string, 0, len(paths))
+	for _, p := range paths {
+		base := cleanRefPath(p)
+		if base == "" || base == "." {
+			continue
+		}
+		bases = append(bases, base)
+	}
+	return bases
+}
+
+// underAny 判断 ref 是否命中 bases 中任意一个路径（本身或子路径）。
+func underAny(ref string, bases []string) bool {
+	for _, base := range bases {
+		if isUnderPath(ref, base) {
+			return true
+		}
+	}
+	return false
+}
+
+// playlistItemRef 是迁移/清理时使用的歌单条目引用快照。
+type playlistItemRef struct {
+	id   int64  // 条目 ID
+	path string // 条目保存的曲目路径
+}
+
+// favoritePathRef 是迁移/清理时使用的歌曲收藏引用快照。
+type favoritePathRef struct {
+	username string // 收藏所属账号
+	path     string // 收藏保存的曲目路径
+}
+
+// collectPlaylistRefs 读取全部歌单条目引用。
+// 返回前必须消费并关闭 rows，避免单连接下后续写语句与未关闭的结果集冲突。
+func collectPlaylistRefs(tx *sql.Tx) ([]playlistItemRef, error) {
+	rows, err := tx.Query(`SELECT id, path FROM playlist_items`)
+	if err != nil {
+		return nil, fmt.Errorf("查询歌单条目引用: %w", err)
+	}
+	defer rows.Close()
+
+	refs := make([]playlistItemRef, 0)
+	for rows.Next() {
+		var ref playlistItemRef
+		if err := rows.Scan(&ref.id, &ref.path); err != nil {
+			return nil, fmt.Errorf("读取歌单条目引用: %w", err)
+		}
+		refs = append(refs, ref)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历歌单条目引用: %w", err)
+	}
+	return refs, nil
+}
+
+// collectTrackFavoriteRefs 读取全部歌曲收藏引用（kind=track）。
+func collectTrackFavoriteRefs(tx *sql.Tx) ([]favoritePathRef, error) {
+	rows, err := tx.Query(`SELECT username, path FROM favorites WHERE kind = ?`, KindTrack)
+	if err != nil {
+		return nil, fmt.Errorf("查询歌曲收藏引用: %w", err)
+	}
+	defer rows.Close()
+
+	refs := make([]favoritePathRef, 0)
+	for rows.Next() {
+		var ref favoritePathRef
+		if err := rows.Scan(&ref.username, &ref.path); err != nil {
+			return nil, fmt.Errorf("读取歌曲收藏引用: %w", err)
+		}
+		refs = append(refs, ref)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历歌曲收藏引用: %w", err)
+	}
+	return refs, nil
+}
+
+// RemovePaths 清理所有账号下指向被移除文件的歌单条目与歌曲收藏。
+// 命中规则为「路径本身」或「路径 + "/" 前缀」：删除/移入回收站的是目录时，
+// 其下所有曲目引用一并清理。专辑与歌手收藏只保存名称快照，不在此处处理。
+// 任一步失败整体回滚，避免只清掉一半引用。
+func (s *Store) RemovePaths(paths []string) error {
+	bases := refBases(paths)
+	if len(bases) == 0 {
+		return nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("开始路径清理事务: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// 先查询并收集引用，再逐条删除（单连接下结果集未关闭时不能执行写语句）
+	items, err := collectPlaylistRefs(tx)
+	if err != nil {
+		return err
+	}
+	for _, ref := range items {
+		if !underAny(ref.path, bases) {
+			continue
+		}
+		if _, err := tx.Exec(`DELETE FROM playlist_items WHERE id = ?`, ref.id); err != nil {
+			return fmt.Errorf("删除歌单条目 %d: %w", ref.id, err)
+		}
+	}
+
+	favorites, err := collectTrackFavoriteRefs(tx)
+	if err != nil {
+		return err
+	}
+	for _, ref := range favorites {
+		if !underAny(ref.path, bases) {
+			continue
+		}
+		// 歌曲收藏的键只有 (username, kind, path)
+		if _, err := tx.Exec(
+			`DELETE FROM favorites WHERE username = ? AND kind = ? AND path = ?`,
+			ref.username, KindTrack, ref.path,
+		); err != nil {
+			return fmt.Errorf("删除歌曲收藏 %q: %w", ref.path, err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交路径清理事务: %w", err)
+	}
+	return nil
+}
+
+// RelocatePaths 让所有账号下的歌单条目与歌曲收藏跟随文件路径变化：
+// oldPath 本身及其子路径被改写为 newPath 开头，目录移动/重命名会级联更新。
+// 目标路径已存在时用 UPDATE OR REPLACE 做去重（历史遗留的悬挂引用可能造成冲突）。
+func (s *Store) RelocatePaths(oldPath, newPath string) error {
+	oldBase := cleanRefPath(oldPath)
+	newBase := cleanRefPath(newPath)
+	// 根目录或空路径不参与改写；新旧相同时无需操作
+	if oldBase == "" || oldBase == "." || newBase == "" || newBase == "." || oldBase == newBase {
+		return nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("开始路径迁移事务: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// 歌单条目：前缀替换，保留原有加入顺序与条目 ID
+	items, err := collectPlaylistRefs(tx)
+	if err != nil {
+		return err
+	}
+	for _, ref := range items {
+		if !isUnderPath(ref.path, oldBase) {
+			continue
+		}
+		next := newBase + strings.TrimPrefix(ref.path, oldBase)
+		if _, err := tx.Exec(
+			`UPDATE OR REPLACE playlist_items SET path = ? WHERE id = ?`, next, ref.id,
+		); err != nil {
+			return fmt.Errorf("迁移歌单条目 %d: %w", ref.id, err)
+		}
+	}
+
+	// 歌曲收藏：同样按前缀替换；冲突时保留迁移后的行
+	favorites, err := collectTrackFavoriteRefs(tx)
+	if err != nil {
+		return err
+	}
+	for _, ref := range favorites {
+		if !isUnderPath(ref.path, oldBase) {
+			continue
+		}
+		next := newBase + strings.TrimPrefix(ref.path, oldBase)
+		if _, err := tx.Exec(
+			`UPDATE OR REPLACE favorites SET path = ? WHERE username = ? AND kind = ? AND path = ?`,
+			next, ref.username, KindTrack, ref.path,
+		); err != nil {
+			return fmt.Errorf("迁移歌曲收藏 %q: %w", ref.path, err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交路径迁移事务: %w", err)
 	}
 	return nil
 }

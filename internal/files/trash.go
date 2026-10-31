@@ -23,6 +23,8 @@ import (
 func (m *Mutator) Trash(srcs []string) []MoveResult {
 	// 预分配并保证空入参也返回 []（JSON 数组）而非 null
 	results := make([]MoveResult, 0, len(srcs))
+	// 成功移入回收站的源路径：批量结束后一次性通知外部引用清理
+	removed := make([]string, 0, len(srcs))
 	for _, src := range srcs {
 		// 回收站内的条目（含回收站根自身）禁止移入回收站：
 		// IsUnderTrash 先 Clean 再大小写不敏感比较，"a/../.trash"、".TRASH/x" 等写法同样命中
@@ -59,6 +61,9 @@ func (m *Mutator) Trash(srcs []string) []MoveResult {
 			continue
 		}
 		results = append(results, MoveResult{Src: src, Ok: true, FinalPath: finalRel})
+		removed = append(removed, src)
 	}
+	// 文件已移入回收站：清理歌单/收藏中指向这些路径的引用（失败仅告警）
+	m.notifyRemoved(removed)
 	return results
 }

@@ -24,13 +24,53 @@ type MoveResult struct {
 	Error     string `json:"error,omitempty"`
 }
 
+// PathSyncer 由装配方注入，用于在文件路径变化后同步外部引用（歌单/收藏）。
+// 本包只传入被操作的确切相对路径（不区分文件与目录），
+// 实现方需自行按「路径本身 + 子路径前缀」处理目录级联。
+type PathSyncer interface {
+	// PathsRemoved 在 srcs 成功移出存储区后调用（例如移入回收站）。
+	PathsRemoved(paths []string) error
+	// PathRelocated 在 oldPath 成功移动到 newPath 后调用。
+	PathRelocated(oldPath, newPath string) error
+}
+
 // Mutator 持有存储根目录，提供文件变更操作；自身无可变状态，可并发使用。
-type Mutator struct{ root string }
+type Mutator struct {
+	root string
+	sync PathSyncer // 可选的外部引用同步器，nil 时不同步
+}
 
 // NewMutator 创建以 root 为存储根的变更器。root 可为相对路径，
 // 各方法内部会经 Resolve 统一转为根下绝对路径后再操作。
 func NewMutator(root string) *Mutator {
 	return &Mutator{root: root}
+}
+
+// SetPathSyncer 注入外部引用同步器（歌单/收藏的路径维护）。
+// 未调用时不同步，行为与之前完全一致。
+func (m *Mutator) SetPathSyncer(s PathSyncer) {
+	m.sync = s
+}
+
+// notifyRelocated 通知外部引用跟随路径变化。
+// 同步失败只打印警告，不回滚文件操作：文件已落盘，回滚会让磁盘与接口响应不一致。
+func (m *Mutator) notifyRelocated(oldPath, newPath string) {
+	if m.sync == nil {
+		return
+	}
+	if err := m.sync.PathRelocated(oldPath, newPath); err != nil {
+		fmt.Fprintf(os.Stderr, "同步歌单/收藏路径失败（%s → %s）: %v\n", oldPath, newPath, err)
+	}
+}
+
+// notifyRemoved 通知外部引用清理已移出存储区的路径；同一次批量操作只调用一次。
+func (m *Mutator) notifyRemoved(paths []string) {
+	if m.sync == nil || len(paths) == 0 {
+		return
+	}
+	if err := m.sync.PathsRemoved(paths); err != nil {
+		fmt.Fprintf(os.Stderr, "清理歌单/收藏引用失败: %v\n", err)
+	}
 }
 
 // Mkdir 在 rel 处创建目录（含多级父目录，语义同 os.MkdirAll）。
@@ -104,6 +144,8 @@ func (m *Mutator) Rename(rel, newName string) (string, error) {
 		}
 		return "", fmt.Errorf("重命名 %q → %q: %w", rel, newName, err)
 	}
+	// 文件已落位：同步歌单/收藏中的路径引用（失败仅告警）
+	m.notifyRelocated(rel, newRel)
 	return newRel, nil
 }
 
@@ -122,6 +164,8 @@ func (m *Mutator) Move(srcs []string, destDir string) []MoveResult {
 			continue
 		}
 		results = append(results, MoveResult{Src: src, Ok: true, FinalPath: finalRel})
+		// 落位成功后同步歌单/收藏引用（批量冲突时的实际落位路径已由 finalRel 给出）
+		m.notifyRelocated(src, finalRel)
 	}
 	return results
 }

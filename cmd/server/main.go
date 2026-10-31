@@ -92,10 +92,14 @@ func run(configPath string) error {
 		time.Duration(cfg.AccessTTLHours)*time.Hour,  // 访问令牌：默认 30 天
 		time.Duration(cfg.RefreshTTLHours)*time.Hour, // 刷新令牌：默认 60 天，每次刷新轮换并续期
 	)
+	// 文件变更器：文件移动/重命名/删除后同步歌单与收藏中的路径引用。
+	// 同步在文件落盘之后尽力执行，失败只告警，不回滚已完成的文件操作。
+	fileMutator := files.NewMutator(cfg.StorageDir)
+	fileMutator.SetPathSyncer(collectionPathSync{store: collections})
 	filesH := files.NewHandler(
 		cfg.StorageDir,
 		tagger.Lookup, // CachedTagger.Lookup 恰好满足 files.TagLookup 签名
-		files.NewMutator(cfg.StorageDir),
+		fileMutator,
 		files.NewUploadManager(cfg.StorageDir, cfg.CacheDir),
 	)
 	mediaH := media.NewHandler(cfg.StorageDir, tagger)
@@ -144,6 +148,23 @@ func run(configPath string) error {
 	// 阻塞监听；进程被信号终止时由运行时直接回收，defer 的 store.Close 兜底执行
 	fmt.Printf("服务已启动，监听 %s\n", cfg.Listen)
 	return http.ListenAndServe(cfg.Listen, mux)
+}
+
+// collectionPathSync 把文件路径变化同步到歌单与收藏（实现 files.PathSyncer）。
+type collectionPathSync struct {
+	store *collection.Store
+}
+
+// PathsRemoved 在文件移入回收站后清理对应引用：
+// 路径本身及其子路径（目录级联）的歌单条目与歌曲收藏一并删除。
+func (c collectionPathSync) PathsRemoved(paths []string) error {
+	return c.store.RemovePaths(paths)
+}
+
+// PathRelocated 在文件移动/重命名后改写对应引用：
+// 指向旧路径及其子路径的条目跟随到新路径，保证歌单与收藏仍可播放。
+func (c collectionPathSync) PathRelocated(oldPath, newPath string) error {
+	return c.store.RelocatePaths(oldPath, newPath)
 }
 
 // runAddUser 加载配置取得数据库路径，交互式读取两遍口令并创建用户。
