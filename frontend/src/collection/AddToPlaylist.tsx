@@ -5,6 +5,7 @@ import type { FormEvent } from 'react'
 import { errorMessage } from '../api/client'
 import { addPlaylistItems, createPlaylist, fetchPlaylists } from '../api/collection'
 import type { PlaylistItemInput, PlaylistSummary } from '../api/collection'
+import { notifyPlaylistsChanged } from './events'
 
 // 添加到歌单按钮：曲目行右侧的「⋯」入口
 export function AddToPlaylistButton({ track, className }: {
@@ -75,6 +76,16 @@ export function AddToPlaylistDialog({ track, onClose }: {
     }
   }, [onClose])
 
+  // refreshList 重新拉取歌单列表以更新浮层中的计数；
+  // 失败时静默保留旧列表：加曲本身已成功，不应因计数刷新失败而报错。
+  const refreshList = async () => {
+    try {
+      setPlaylists(await fetchPlaylists())
+    } catch {
+      // 计数将在下次打开浮层时自然纠正
+    }
+  }
+
   // 把当前曲目加入指定歌单；重复曲目由后端去重
   const addTo = async (pl: PlaylistSummary) => {
     setSubmitting(true)
@@ -83,6 +94,9 @@ export function AddToPlaylistDialog({ track, onClose }: {
     try {
       await addPlaylistItems(pl.id, [track])
       setSuccess(`已添加到「${pl.name}」`)
+      // 通知已打开的歌单页面重拉数据，并刷新浮层内的歌单计数
+      notifyPlaylistsChanged()
+      await refreshList()
     } catch (e) {
       setError(errorMessage(e))
     } finally {
@@ -105,10 +119,12 @@ export function AddToPlaylistDialog({ track, onClose }: {
       const created = await createPlaylist(name)
       await addPlaylistItems(created.id, [track])
       setSuccess(`已创建「${created.name}」并添加`)
+      // 新建成功同样属于歌单数据变更：广播后刷新浮层列表
+      notifyPlaylistsChanged()
       // 新建成功后收起表单并刷新列表，便于继续添加到其他歌单
       setCreating(false)
       setNewName('')
-      setPlaylists(await fetchPlaylists())
+      await refreshList()
     } catch (err) {
       setError(errorMessage(err))
     } finally {

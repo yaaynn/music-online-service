@@ -1,11 +1,12 @@
 // 歌单页面测试：列表页的新建/重命名/删除，详情页的播放全部与移除曲目。
 // 每个用例只覆盖一个交互路径，接口响应经 MSW 按需覆盖，断言 UI 与服务端契约一致。
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { describe, expect, it } from 'vitest'
 import { http, HttpResponse } from 'msw'
 import { FavoritesProvider } from './FavoritesContext'
+import { notifyPlaylistsChanged } from './events'
 import { PlaylistDetailPage, PlaylistsPage } from './PlaylistsPage'
 import { PlayerProvider, usePlayer } from '../player/PlayerContext'
 import { server } from '../test/msw-handlers'
@@ -132,6 +133,22 @@ describe('歌单列表页', () => {
 
     expect(await screen.findByText('还没有歌单，点右上角新建')).toBeInTheDocument()
   })
+
+  it('TestListReloadsOnPlaylistsChanged', async () => {
+    // 计数初始为 1，事件触发后服务端返回 2
+    let count = 1
+    server.use(http.get('*/api/playlists', () =>
+      HttpResponse.json({ playlists: [summary(1, '通勤', count)] })))
+    renderList()
+
+    expect(await screen.findByText('1 首')).toBeInTheDocument()
+    count = 2
+    // 模拟其他组件加曲成功后的广播
+    act(() => { notifyPlaylistsChanged() })
+
+    // 列表页监听事件后自动重拉，计数无需手动刷新
+    expect(await screen.findByText('2 首')).toBeInTheDocument()
+  })
 })
 
 describe('歌单详情页', () => {
@@ -185,6 +202,39 @@ describe('歌单详情页', () => {
     })
     expect(screen.getByText('2.mp3')).toBeInTheDocument()
     expect(screen.getByText('共 1 首')).toBeInTheDocument()
+  })
+
+  it('TestAddToPlaylistRefreshesDetailAndCounts', async () => {
+    // 加入前详情 1 首；POST 成功后服务端返回 2 首
+    const addedItem = { id: 13, path: 'a/3.mp3', name: '3.mp3', title: '第三首', artist: '歌手甲', album: '专辑A' }
+    const before = { ...summary(3, '通勤', 1), items: [detail.items[0]] }
+    const after = { ...summary(3, '通勤', 2), items: [detail.items[0], addedItem] }
+    let added = false
+    server.use(
+      // 详情与列表都按 added 返回最新数据，模拟服务端真实状态
+      http.get('*/api/playlists/3', () => HttpResponse.json(added ? after : before)),
+      http.get('*/api/playlists', () => HttpResponse.json({
+        playlists: [summary(3, '通勤', added ? 2 : 1)],
+      })),
+      http.post('*/api/playlists/3/items', () => {
+        added = true
+        return HttpResponse.json(after)
+      }),
+    )
+    renderDetail(3)
+    const user = userEvent.setup()
+
+    // 从第一首的 ⋯ 打开浮层：浮层先展示加入前的计数
+    const row = (await screen.findByText('第一首')).closest('.playlist-track') as HTMLElement
+    await user.click(within(row).getByRole('button', { name: '添加到歌单' }))
+    expect(await screen.findByText('1 首')).toBeInTheDocument()
+
+    // 加入当前歌单：页面监听变更事件后自动重拉，条目与计数即时更新
+    await user.click(screen.getByRole('button', { name: /通勤/ }))
+    expect(await screen.findByText('第三首')).toBeInTheDocument()
+    expect(screen.getByText('共 2 首')).toBeInTheDocument()
+    // 浮层自身的歌单计数也刷新为 2 首，无需关闭重开
+    expect(await screen.findByText('2 首')).toBeInTheDocument()
   })
 
   it('TestMissingPlaylistShowsError', async () => {
