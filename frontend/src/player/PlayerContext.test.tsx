@@ -252,9 +252,9 @@ describe('播放器队列持久化与移除', () => {
   it('TestPersistQueueImmediately', () => {
     const rp = renderPlayer()
     act(() => { rp.player.play([trackA, trackB], 0) })
-    // 队列/下标/模式变化立即落盘，内容恰好为四个字段（duration 不入库）
+    // 队列/下标/模式变化立即落盘，内容恰好为五个字段（duration 不入库）
     const saved = readSaved()
-    expect(Object.keys(saved).sort()).toEqual(['index', 'mode', 'position', 'queue'])
+    expect(Object.keys(saved).sort()).toEqual(['index', 'mode', 'position', 'queue', 'revision'])
     expect(saved.index).toBe(0)
     expect(saved.mode).toBe('ordered')
     expect((saved.queue as Track[]).map((t) => t.path)).toEqual(['a.mp3', 'b.mp3'])
@@ -392,7 +392,8 @@ describe('播放器队列持久化与移除', () => {
     expect(rp.player.duration).toBe(0)
     expect(rp.player.playError).toBeNull()
     expect(pauseSpy).toHaveBeenCalled()
-    expect(readSaved()).toEqual({ queue: [], index: -1, mode: 'ordered', position: 0 })
+    // revision 由服务端同步进度写入，具体值不属于本用例断言范围
+    expect(readSaved()).toMatchObject({ queue: [], index: -1, mode: 'ordered', position: 0 })
   })
 
   it('TestClearQueueResetsAllState', async () => {
@@ -413,7 +414,8 @@ describe('播放器队列持久化与移除', () => {
     expect(rp.player.duration).toBe(0)
     expect(rp.player.playError).toBeNull()
     expect(pauseSpy).toHaveBeenCalled()
-    expect(readSaved()).toEqual({ queue: [], index: -1, mode: 'ordered', position: 0 })
+    // revision 由服务端同步进度写入，具体值不属于本用例断言范围
+    expect(readSaved()).toMatchObject({ queue: [], index: -1, mode: 'ordered', position: 0 })
   })
 
   it('TestPositionPersistThrottled', () => {
@@ -438,5 +440,121 @@ describe('播放器队列持久化与移除', () => {
     // 满 1s 后写入窗口内的最新进度
     act(() => { vi.advanceTimersByTime(400) })
     expect(readSaved().position).toBe(7)
+  })
+})
+
+// 播放状态跨端同步：启动水合采用服务端快照、本机变更推送、storage 事件跟随其他标签页、
+// 切回页面拉取更新版本以及进度上报；所有采用远端的分支都不得自动发声
+describe('播放状态跨端同步', () => {
+  afterEach(() => {
+    // 恢复 Date.now / HTMLMediaElement 原型等 spy，避免用例间串扰
+    vi.restoreAllMocks()
+  })
+
+  it('TestStartupAdoptsNewerRemoteSnapshot', async () => {
+    // 本机快照 revision 1，服务端 revision 2：启动后采用服务端队列、模式与进度
+    presetSaved({ queue: [trackA], index: 0, mode: 'ordered', position: 10, revision: 1 })
+    server.use(http.get('*/api/player', () => HttpResponse.json({
+      queue: [trackB, trackA], index: 0, mode: 'loop', position: 30, revision: 2,
+    })))
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play')
+    const rp = renderPlayer()
+
+    // 首帧先按本地快照恢复
+    expect(rp.player.current?.path).toBe('a.mp3')
+    // 水合完成后切换为远端队列与当前曲
+    await waitFor(() => { expect(rp.player.current?.path).toBe('b.mp3') })
+    expect(rp.player.queue.map((t) => t.path)).toEqual(['b.mp3', 'a.mp3'])
+    expect(rp.player.mode).toBe('loop')
+    expect(rp.player.position).toBe(30)
+    // 播放/暂停属于本机行为：采用远端状态必须保持暂停
+    expect(rp.player.playing).toBe(false)
+
+    // 音频源换成远端当前曲，元数据就绪后恢复远端进度
+    const audio = document.querySelector('audio')!
+    expect(audio.getAttribute('src')).toBe(streamUrl('b.mp3'))
+    act(() => { audio.dispatchEvent(new Event('loadedmetadata')) })
+    expect(audio.currentTime).toBe(30)
+    // 全程不得自动播放
+    expect(playSpy).not.toHaveBeenCalled()
+  })
+
+  it('TestPlayPushesSnapshotToServer', async () => {
+    let body: Record<string, unknown> | null = null
+    server.use(http.put('*/api/player', async ({ request }) => {
+      body = await request.json() as Record<string, unknown>
+      return HttpResponse.json({ revision: 1 })
+    }))
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA, trackB], 0) })
+
+    // 启动水合完成后（服务端为空且本地有队列时作为种子）或队列变化时推送整份快照
+    await waitFor(() => { expect(body).not.toBeNull() })
+    expect((body!.queue as Array<{ path: string }>).map((t) => t.path)).toEqual(['a.mp3', 'b.mp3'])
+    expect(body!.index).toBe(0)
+    expect(body!.mode).toBe('ordered')
+  })
+
+  it('TestStorageEventAdoptsOtherTabSnapshot', () => {
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play')
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA], 0) })
+    // 本机 play 的调用不计入断言：只关注后续远端采用是否触发播放
+    playSpy.mockClear()
+
+    // 模拟另一个标签页写入同一快照后派发的 storage 事件
+    const remote = { queue: [trackB, trackC], index: 1, mode: 'shuffle', position: 12, revision: 3 }
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: 'mos:player',
+        newValue: JSON.stringify(remote),
+      }))
+    })
+
+    expect(rp.player.queue.map((t) => t.path)).toEqual(['b.mp3', 'c.mp3'])
+    expect(rp.player.current?.path).toBe('c.mp3')
+    expect(rp.player.mode).toBe('shuffle')
+    expect(rp.player.position).toBe(12)
+    expect(rp.player.playing).toBe(false)
+    expect(document.querySelector('audio')!.getAttribute('src')).toBe(streamUrl('c.mp3'))
+    // 采用其他标签页的队列同样不得自动播放
+    expect(playSpy).not.toHaveBeenCalled()
+  })
+
+  it('TestFocusPullAdoptsNewerRevision', async () => {
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA], 0) })
+
+    // 把时钟拨到 30 秒节流窗口之外，再模拟切回页面
+    const base = Date.now()
+    vi.spyOn(Date, 'now').mockReturnValue(base + 31_000)
+    server.use(http.get('*/api/player', () => HttpResponse.json({
+      queue: [trackB], index: 0, mode: 'loop', position: 7, revision: 9,
+    })))
+    act(() => { window.dispatchEvent(new Event('focus')) })
+
+    await waitFor(() => { expect(rp.player.current?.path).toBe('b.mp3') })
+    expect(rp.player.mode).toBe('loop')
+    expect(rp.player.playing).toBe(false)
+  })
+
+  it('TestSeekReportsPositionImmediately', async () => {
+    let body: Record<string, unknown> | null = null
+    server.use(http.put('*/api/player/position', async ({ request }) => {
+      body = await request.json() as Record<string, unknown>
+      return HttpResponse.json({ updated: true })
+    }))
+    // 本机与服务端结构一致但服务端 revision 更高：水合只对齐进度并回写 revision，
+    // 可据此等到水合结束（进度上报依赖水合完成）
+    presetSaved({ queue: [trackA], index: 0, mode: 'ordered', position: 0, revision: 0 })
+    server.use(http.get('*/api/player', () => HttpResponse.json({
+      queue: [trackA], index: 0, mode: 'ordered', position: 0, revision: 4,
+    })))
+    const rp = renderPlayer()
+    await waitFor(() => { expect(readSaved().revision).toBe(4) })
+
+    act(() => { rp.player.seek(20) })
+    await waitFor(() => { expect(body).not.toBeNull() })
+    expect(body).toMatchObject({ index: 0, path: 'a.mp3', position: 20 })
   })
 })

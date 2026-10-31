@@ -1,4 +1,4 @@
-// MSW 默认 handlers：覆盖后端全部 28 个端点的默认 200 响应，
+// MSW 默认 handlers：覆盖后端全部 31 个端点的默认 200 响应，
 // 各测试用例可经 server.use() 覆盖任意端点以模拟失败分支
 import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
@@ -108,4 +108,13 @@ export const server = setupServer(
   http.put('*/api/favorites', () => HttpResponse.json({ message: '已收藏' })),
   // 取消收藏：默认成功
   http.delete('*/api/favorites', () => HttpResponse.json({ message: '已取消收藏' })),
+
+  // ===== 播放状态（跨端同步） =====
+  // 读取播放快照：默认服务端尚无记录（revision 0），客户端以本机队列作为种子
+  http.get('*/api/player', () =>
+    HttpResponse.json({ queue: [], index: -1, mode: 'ordered', position: 0, revision: 0 })),
+  // 进度上报：默认视为当前曲未变、进度已采纳
+  http.put('*/api/player/position', () => HttpResponse.json({ updated: true })),
+  // 整份快照写入：默认返回递增后的 revision
+  http.put('*/api/player', () => HttpResponse.json({ revision: 1 })),
 )

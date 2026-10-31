@@ -21,6 +21,7 @@ import (
 	"music-online-service/internal/files"
 	"music-online-service/internal/library"
 	"music-online-service/internal/media"
+	"music-online-service/internal/playback"
 	"music-online-service/web"
 )
 
@@ -83,6 +84,13 @@ func run(configPath string) error {
 	}
 	defer collections.Close()
 
+	// 播放状态：与用户库共用同一 SQLite 文件，按用户名保存跨设备播放快照
+	playbackStore, err := playback.OpenStore(cfg.DBPath)
+	if err != nil {
+		return err
+	}
+	defer playbackStore.Close()
+
 	// 标签解析器：目录浏览（TagLookup）与封面接口共用同一缓存实例
 	tagger := media.NewCachedTagger(cfg.CacheDir)
 
@@ -114,6 +122,8 @@ func run(configPath string) error {
 	uploadManager.SetChangeNotifier(libraryH.Invalidate)
 	// 歌单与收藏：处理器内部按完整 /api 路径自行路由
 	collectionH := collection.NewHandler(collections)
+	// 播放状态：读取/写入跨设备播放快照与进度
+	playbackH := playback.NewHandler(playbackStore)
 
 	// 受保护 API 子路由：全部 /api/* 业务先在此按前缀分发到对应处理器
 	// （子 mux 收到的是完整原始路径，故模式与各处理器内部注册的路径一致）
@@ -127,6 +137,8 @@ func run(configPath string) error {
 	apiMux.Handle("/api/playlists", collectionH)  // 歌单列表/新建（精确路径）
 	apiMux.Handle("/api/playlists/", collectionH) // 歌单详情/改名/删除/条目（子树）
 	apiMux.Handle("/api/favorites", collectionH)  // 收藏查询/新增/取消（精确路径）
+	apiMux.Handle("/api/player", playbackH)       // 跨设备播放快照读取/写入（精确路径）
+	apiMux.Handle("/api/player/", playbackH)      // 播放进度上报（子树）
 	apiMux.Handle("POST /api/auth/logout", authH)
 	apiMux.Handle("GET /api/auth/me", authH)
 
