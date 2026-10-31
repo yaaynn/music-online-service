@@ -96,7 +96,7 @@ type Store struct {
 	db *sql.DB
 }
 
-// OpenStore 打开（或创建）位于 dbPath 的 SQLite 数据库，并确保三张表存在。
+// OpenStore 打开（或创建）位于 dbPath 的 SQLite 数据库，并确保所需表存在。
 // dbPath 传 ":memory:" 时使用内存库（主要供测试）。
 func OpenStore(dbPath string) (*Store, error) {
 	// 文件库先确保父目录存在；":memory:" 没有父目录
@@ -129,7 +129,7 @@ func OpenStore(dbPath string) (*Store, error) {
 	return s, nil
 }
 
-// migrate 创建歌单、条目与收藏三张表；IF NOT EXISTS 保证重复打开时幂等。
+// migrate 创建歌单、条目、收藏与回收站引用的存档表；IF NOT EXISTS 保证重复打开时幂等。
 func (s *Store) migrate() error {
 	// 逐条执行建表语句，便于定位具体失败的表
 	stmts := []string{
@@ -166,6 +166,21 @@ name     TEXT NOT NULL DEFAULT '',
 title    TEXT NOT NULL DEFAULT '',
 added_at TEXT NOT NULL,
 PRIMARY KEY (username, kind, path, album, artist)
+)`,
+		// 回收站引用存档表：文件移入回收站、活动引用被清理前，先在此留存完整快照，
+		// 供文件恢复时回填歌单条目与歌曲收藏；ref_kind 取值见 refKindPlaylist/refKindFavorite
+		`CREATE TABLE IF NOT EXISTS trashed_refs (
+id           INTEGER PRIMARY KEY AUTOINCREMENT,
+ref_kind     TEXT NOT NULL,
+username     TEXT NOT NULL DEFAULT '',
+playlist_id  INTEGER NOT NULL DEFAULT 0,
+path         TEXT NOT NULL,
+name         TEXT NOT NULL DEFAULT '',
+title        TEXT NOT NULL DEFAULT '',
+artist       TEXT NOT NULL DEFAULT '',
+album        TEXT NOT NULL DEFAULT '',
+ref_position INTEGER NOT NULL DEFAULT -1,
+ref_added_at TEXT NOT NULL DEFAULT ''
 )`,
 	}
 
@@ -576,22 +591,45 @@ func underAny(ref string, bases []string) bool {
 	return false
 }
 
-// playlistItemRef 是迁移/清理时使用的歌单条目引用快照。
+// 存档引用类型常量：trashed_refs.ref_kind 的取值。
+const (
+	refKindPlaylist = "playlist" // 歌单条目
+	refKindFavorite = "favorite" // 歌曲收藏
+)
+
+// playlistItemRef 是歌单条目的完整快照：迁移/清理只需 id/path，
+// 清理前留档还需要歌单归属、展示元数据与原始顺序。
 type playlistItemRef struct {
-	id   int64  // 条目 ID
-	path string // 条目保存的曲目路径
+	id         int64  // 条目 ID
+	playlistID int64  // 所属歌单 ID
+	path       string // 条目保存的曲目路径
+	name       string // 文件名
+	title      string // 标签标题
+	artist     string // 标签歌手
+	album      string // 标签专辑
+	position   int64  // 歌单内原始位置
+	addedAt    string // 加入时间
 }
 
-// favoritePathRef 是迁移/清理时使用的歌曲收藏引用快照。
+// favoritePathRef 是歌曲收藏的完整快照：迁移/清理只需 username/path，
+// 清理前留档还需要展示元数据与收藏时间。
 type favoritePathRef struct {
 	username string // 收藏所属账号
 	path     string // 收藏保存的曲目路径
+	album    string // 标签专辑
+	artist   string // 标签歌手
+	name     string // 文件名
+	title    string // 标签标题
+	addedAt  string // 收藏时间
 }
 
-// collectPlaylistRefs 读取全部歌单条目引用。
+// collectPlaylistRefs 读取全部歌单条目快照。
 // 返回前必须消费并关闭 rows，避免单连接下后续写语句与未关闭的结果集冲突。
 func collectPlaylistRefs(tx *sql.Tx) ([]playlistItemRef, error) {
-	rows, err := tx.Query(`SELECT id, path FROM playlist_items`)
+	rows, err := tx.Query(
+		`SELECT id, playlist_id, path, name, title, artist, album, position, added_at
+FROM playlist_items`,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("查询歌单条目引用: %w", err)
 	}
@@ -600,7 +638,10 @@ func collectPlaylistRefs(tx *sql.Tx) ([]playlistItemRef, error) {
 	refs := make([]playlistItemRef, 0)
 	for rows.Next() {
 		var ref playlistItemRef
-		if err := rows.Scan(&ref.id, &ref.path); err != nil {
+		if err := rows.Scan(
+			&ref.id, &ref.playlistID, &ref.path, &ref.name,
+			&ref.title, &ref.artist, &ref.album, &ref.position, &ref.addedAt,
+		); err != nil {
 			return nil, fmt.Errorf("读取歌单条目引用: %w", err)
 		}
 		refs = append(refs, ref)
@@ -611,9 +652,12 @@ func collectPlaylistRefs(tx *sql.Tx) ([]playlistItemRef, error) {
 	return refs, nil
 }
 
-// collectTrackFavoriteRefs 读取全部歌曲收藏引用（kind=track）。
+// collectTrackFavoriteRefs 读取全部歌曲收藏快照（kind=track）。
 func collectTrackFavoriteRefs(tx *sql.Tx) ([]favoritePathRef, error) {
-	rows, err := tx.Query(`SELECT username, path FROM favorites WHERE kind = ?`, KindTrack)
+	rows, err := tx.Query(
+		`SELECT username, path, album, artist, name, title, added_at
+FROM favorites WHERE kind = ?`, KindTrack,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("查询歌曲收藏引用: %w", err)
 	}
@@ -622,7 +666,9 @@ func collectTrackFavoriteRefs(tx *sql.Tx) ([]favoritePathRef, error) {
 	refs := make([]favoritePathRef, 0)
 	for rows.Next() {
 		var ref favoritePathRef
-		if err := rows.Scan(&ref.username, &ref.path); err != nil {
+		if err := rows.Scan(
+			&ref.username, &ref.path, &ref.album, &ref.artist, &ref.name, &ref.title, &ref.addedAt,
+		); err != nil {
 			return nil, fmt.Errorf("读取歌曲收藏引用: %w", err)
 		}
 		refs = append(refs, ref)
@@ -636,7 +682,8 @@ func collectTrackFavoriteRefs(tx *sql.Tx) ([]favoritePathRef, error) {
 // RemovePaths 清理所有账号下指向被移除文件的歌单条目与歌曲收藏。
 // 命中规则为「路径本身」或「路径 + "/" 前缀」：删除/移入回收站的是目录时，
 // 其下所有曲目引用一并清理。专辑与歌手收藏只保存名称快照，不在此处处理。
-// 任一步失败整体回滚，避免只清掉一半引用。
+// 删除前会把命中行写入 trashed_refs 存档，文件从回收站恢复时由 RestorePaths 回填。
+// 任一步失败整体回滚，避免只清掉一半引用或留下不完整存档。
 func (s *Store) RemovePaths(paths []string) error {
 	bases := refBases(paths)
 	if len(bases) == 0 {
@@ -658,6 +705,10 @@ func (s *Store) RemovePaths(paths []string) error {
 		if !underAny(ref.path, bases) {
 			continue
 		}
+		// 先留档再删除：恢复时按原路径找回歌单归属与原始顺序
+		if err := archivePlaylistItem(tx, ref); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`DELETE FROM playlist_items WHERE id = ?`, ref.id); err != nil {
 			return fmt.Errorf("删除歌单条目 %d: %w", ref.id, err)
 		}
@@ -671,6 +722,10 @@ func (s *Store) RemovePaths(paths []string) error {
 		if !underAny(ref.path, bases) {
 			continue
 		}
+		// 同样先留档，保证恢复文件时收藏能回到原账号
+		if err := archiveTrackFavorite(tx, ref); err != nil {
+			return err
+		}
 		// 歌曲收藏的键只有 (username, kind, path)
 		if _, err := tx.Exec(
 			`DELETE FROM favorites WHERE username = ? AND kind = ? AND path = ?`,
@@ -682,6 +737,35 @@ func (s *Store) RemovePaths(paths []string) error {
 
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("提交路径清理事务: %w", err)
+	}
+	return nil
+}
+
+// archivePlaylistItem 把即将清理的歌单条目写入回收站存档。
+// 存档只记录供恢复回填的字段，不保留条目 ID（恢复会生成新 ID）。
+func archivePlaylistItem(tx *sql.Tx, ref playlistItemRef) error {
+	if _, err := tx.Exec(
+		`INSERT INTO trashed_refs
+(ref_kind, playlist_id, path, name, title, artist, album, ref_position, ref_added_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		refKindPlaylist, ref.playlistID, ref.path, ref.name,
+		ref.title, ref.artist, ref.album, ref.position, ref.addedAt,
+	); err != nil {
+		return fmt.Errorf("存档歌单条目 %q: %w", ref.path, err)
+	}
+	return nil
+}
+
+// archiveTrackFavorite 把即将清理的歌曲收藏写入回收站存档（含所属账号）。
+func archiveTrackFavorite(tx *sql.Tx, ref favoritePathRef) error {
+	if _, err := tx.Exec(
+		`INSERT INTO trashed_refs
+(ref_kind, username, path, name, title, artist, album, ref_added_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		refKindFavorite, ref.username, ref.path, ref.name,
+		ref.title, ref.artist, ref.album, ref.addedAt,
+	); err != nil {
+		return fmt.Errorf("存档歌曲收藏 %q: %w", ref.path, err)
 	}
 	return nil
 }
@@ -740,6 +824,152 @@ func (s *Store) RelocatePaths(oldPath, newPath string) error {
 
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("提交路径迁移事务: %w", err)
+	}
+	return nil
+}
+
+// trashedRef 是 trashed_refs 表的一行存档快照，恢复时按原路径回填歌单/收藏。
+type trashedRef struct {
+	id         int64  // 存档行 ID（恢复成功后删除）
+	kind       string // 引用类型：refKindPlaylist / refKindFavorite
+	username   string // 收藏所属账号（歌单条目为空）
+	playlistID int64  // 歌单条目所属歌单（收藏为 0）
+	path       string // 移入回收站前的曲目路径
+	name       string // 文件名
+	title      string // 标签标题
+	artist     string // 标签歌手
+	album      string // 标签专辑
+	position   int64  // 歌单内原始位置（收藏为 -1）
+	addedAt    string // 原加入/收藏时间
+}
+
+// collectTrashedRefs 读取全部回收站引用存档。
+// 与其它 collect 函数同样：返回前必须消费并关闭 rows，避免结果集阻塞后续写语句。
+func collectTrashedRefs(tx *sql.Tx) ([]trashedRef, error) {
+	rows, err := tx.Query(
+		`SELECT id, ref_kind, username, playlist_id, path, name, title, artist, album, ref_position, ref_added_at
+FROM trashed_refs`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("查询回收站引用存档: %w", err)
+	}
+	defer rows.Close()
+
+	refs := make([]trashedRef, 0)
+	for rows.Next() {
+		var ref trashedRef
+		if err := rows.Scan(
+			&ref.id, &ref.kind, &ref.username, &ref.playlistID, &ref.path,
+			&ref.name, &ref.title, &ref.artist, &ref.album, &ref.position, &ref.addedAt,
+		); err != nil {
+			return nil, fmt.Errorf("读取回收站引用存档: %w", err)
+		}
+		refs = append(refs, ref)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历回收站引用存档: %w", err)
+	}
+	return refs, nil
+}
+
+// RestorePaths 在文件从回收站恢复后回填当初移入时存档的歌单条目与歌曲收藏。
+//   - originalPath 为移入回收站前的原路径，newPath 为本次恢复后的落位路径；
+//     两者支持目录前缀级联：originalPath 下的所有存档条目都改写为 newPath 开头，
+//     因此恢复后的改名/换目录也能让引用跟随；
+//   - 歌单条目按原 position 插回（保留原顺序），已手动重新添加的路径由
+//     ON CONFLICT(playlist_id, path) 去重；歌单已被删除时跳过该条；
+//   - 歌曲收藏按原账号插回，已重新收藏时由 INSERT OR IGNORE 去重；
+//   - 处理过的存档行（含跳过项）都会删除，重复恢复天然幂等。
+//
+// 任一步失败整体回滚，避免只回填一半引用。
+func (s *Store) RestorePaths(originalPath, newPath string) error {
+	oldBase := cleanRefPath(originalPath)
+	newBase := cleanRefPath(newPath)
+	// 根目录或空路径不参与匹配与改写，避免误把整库存档回填
+	if oldBase == "" || oldBase == "." || newBase == "" || newBase == "." {
+		return nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("开始引用恢复事务: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// 先整体读出存档再逐条写回：单连接下结果集未关闭时不能执行写语句
+	archived, err := collectTrashedRefs(tx)
+	if err != nil {
+		return err
+	}
+
+	// 实际插入了条目的歌单：恢复后刷新其更新时间，保持列表排序符合"最近更新在前"
+	restoredPlaylists := make(map[int64]bool)
+	for _, ref := range archived {
+		// 只处理原路径本身及其子路径，无关存档保持不变
+		if !isUnderPath(ref.path, oldBase) {
+			continue
+		}
+		next := newBase + strings.TrimPrefix(ref.path, oldBase)
+
+		switch ref.kind {
+		case refKindPlaylist:
+			// 歌单可能在文件停留回收站期间被删除：跳过回填，存档随后一并删除
+			var exists int
+			if err := tx.QueryRow(
+				`SELECT COUNT(*) FROM playlists WHERE id = ?`, ref.playlistID,
+			).Scan(&exists); err != nil {
+				return fmt.Errorf("查询歌单 %d: %w", ref.playlistID, err)
+			}
+			if exists > 0 {
+				res, err := tx.Exec(
+					`INSERT INTO playlist_items (playlist_id, path, name, title, artist, album, position, added_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(playlist_id, path) DO NOTHING`,
+					ref.playlistID, next, ref.name, ref.title,
+					ref.artist, ref.album, ref.position, ref.addedAt,
+				)
+				if err != nil {
+					return fmt.Errorf("恢复歌单条目 %q: %w", next, err)
+				}
+				// 仅在实际新增时标记歌单，纯冲突（用户已手动重加）不刷新更新时间
+				affected, err := res.RowsAffected()
+				if err != nil {
+					return fmt.Errorf("读取歌单条目恢复结果: %w", err)
+				}
+				if affected > 0 {
+					restoredPlaylists[ref.playlistID] = true
+				}
+			}
+		case refKindFavorite:
+			// 歌曲收藏的键为 (username, kind, path, album, artist)；已重新收藏则忽略
+			if _, err := tx.Exec(
+				`INSERT OR IGNORE INTO favorites (username, kind, path, album, artist, name, title, added_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+				ref.username, KindTrack, next, ref.album, ref.artist,
+				ref.name, ref.title, ref.addedAt,
+			); err != nil {
+				return fmt.Errorf("恢复歌曲收藏 %q: %w", next, err)
+			}
+		default:
+			// 未知存档类型（历史脏数据）：不回填，仅清理存档
+		}
+
+		// 已处理（含跳过与未知类型）的存档行一律删除，保证重复恢复不会再次回填
+		if _, err := tx.Exec(`DELETE FROM trashed_refs WHERE id = ?`, ref.id); err != nil {
+			return fmt.Errorf("清理引用存档 %d: %w", ref.id, err)
+		}
+	}
+
+	// 有实际回填的歌单统一刷新更新时间
+	now := nowString()
+	for id := range restoredPlaylists {
+		if _, err := tx.Exec(`UPDATE playlists SET updated_at = ? WHERE id = ?`, now, id); err != nil {
+			return fmt.Errorf("刷新歌单 %d 更新时间: %w", id, err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交引用恢复事务: %w", err)
 	}
 	return nil
 }

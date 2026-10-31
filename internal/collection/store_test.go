@@ -467,3 +467,219 @@ func TestRelocatePaths(t *testing.T) {
 		t.Fatalf("单文件路径未跟随，实际: %q", got)
 	}
 }
+
+// TestRestorePaths 验证文件从回收站恢复后的引用回填：
+// 目录整批恢复、恢复时改名、账号隔离、歌单已删除跳过、手动重加去重、重复恢复幂等。
+func TestRestorePaths(t *testing.T) {
+	s := openTestStore(t)
+
+	// 两个账号各建一个歌单，分别加入同一目录下的三首曲目并收藏
+	var playlistIDs []int64
+	for _, user := range []string{"alice", "bob"} {
+		pl, err := s.CreatePlaylist(user, "通勤")
+		if err != nil {
+			t.Fatalf("%s CreatePlaylist: %v", user, err)
+		}
+		playlistIDs = append(playlistIDs, pl.ID)
+		if _, err := s.AddItems(user, pl.ID, []ItemInput{
+			{Path: "专辑A/1.mp3", Name: "1.mp3"},
+			{Path: "专辑A/2.mp3", Name: "2.mp3"},
+			{Path: "专辑B/3.mp3", Name: "3.mp3"},
+		}); err != nil {
+			t.Fatalf("%s AddItems: %v", user, err)
+		}
+		for _, in := range []FavoriteInput{
+			{Kind: KindTrack, Path: "专辑A/1.mp3", Name: "1.mp3"},
+			{Kind: KindTrack, Path: "专辑B/3.mp3", Name: "3.mp3"},
+			{Kind: KindAlbum, Album: "专辑A", Artist: "歌手", Name: "专辑A"},
+			{Kind: KindArtist, Artist: "歌手", Name: "歌手"},
+		} {
+			if err := s.AddFavorite(user, in); err != nil {
+				t.Fatalf("%s AddFavorite(%s): %v", user, in.Kind, err)
+			}
+		}
+	}
+
+	// 模拟移入回收站：RemovePaths 先留档再清理活动引用
+	if err := s.RemovePaths([]string{"专辑A"}); err != nil {
+		t.Fatalf("RemovePaths(专辑A): %v", err)
+	}
+	for i, user := range []string{"alice", "bob"} {
+		detail, err := s.GetPlaylist(user, playlistIDs[i])
+		if err != nil {
+			t.Fatalf("%s 清理后 GetPlaylist: %v", user, err)
+		}
+		if detail.Count != 1 || detail.Items[0].Path != "专辑B/3.mp3" {
+			t.Fatalf("%s 清理后歌单异常: %+v", user, detail.Items)
+		}
+		tracks, err := s.ListFavorites(user, KindTrack)
+		if err != nil {
+			t.Fatalf("%s 清理后 ListFavorites(track): %v", user, err)
+		}
+		if len(tracks) != 1 || tracks[0].Path != "专辑B/3.mp3" {
+			t.Fatalf("%s 清理后歌曲收藏异常: %+v", user, tracks)
+		}
+	}
+
+	// 原路径整目录恢复：条目按原 position 回到中间位置，收藏回到各自账号
+	if err := s.RestorePaths("专辑A", "专辑A"); err != nil {
+		t.Fatalf("RestorePaths(专辑A): %v", err)
+	}
+	want := []string{"专辑A/1.mp3", "专辑A/2.mp3", "专辑B/3.mp3"}
+	for i, user := range []string{"alice", "bob"} {
+		detail, err := s.GetPlaylist(user, playlistIDs[i])
+		if err != nil {
+			t.Fatalf("%s 恢复后 GetPlaylist: %v", user, err)
+		}
+		if detail.Count != len(want) || len(detail.Items) != len(want) {
+			t.Fatalf("%s 恢复后计数异常: %+v", user, detail.Items)
+		}
+		for idx, p := range want {
+			if detail.Items[idx].Path != p {
+				t.Fatalf("%s 恢复后第 %d 条为 %q，期望 %q", user, idx, detail.Items[idx].Path, p)
+			}
+		}
+		tracks, err := s.ListFavorites(user, KindTrack)
+		if err != nil {
+			t.Fatalf("%s 恢复后 ListFavorites(track): %v", user, err)
+		}
+		if len(tracks) != 2 {
+			t.Fatalf("%s 恢复后歌曲收藏应有 2 条，实际: %+v", user, tracks)
+		}
+		// 专辑/歌手收藏只存名称快照，从未进入存档，数量保持不变
+		if albums, _ := s.ListFavorites(user, KindAlbum); len(albums) != 1 {
+			t.Fatalf("%s 专辑收藏不应变化，实际: %+v", user, albums)
+		}
+		if artists, _ := s.ListFavorites(user, KindArtist); len(artists) != 1 {
+			t.Fatalf("%s 歌手收藏不应变化，实际: %+v", user, artists)
+		}
+	}
+
+	// 重复恢复同一路径：存档已清理，不应再次回填
+	if err := s.RestorePaths("专辑A", "专辑A"); err != nil {
+		t.Fatalf("重复 RestorePaths: %v", err)
+	}
+	if detail, err := s.GetPlaylist("alice", playlistIDs[0]); err != nil {
+		t.Fatalf("重复恢复后 GetPlaylist: %v", err)
+	} else if detail.Count != 3 {
+		t.Fatalf("重复恢复后歌单不应变化，实际: %+v", detail.Items)
+	}
+
+	// 恢复时改名：存档条目跟随到新的落位路径（目录级联）
+	if err := s.RemovePaths([]string{"专辑B"}); err != nil {
+		t.Fatalf("RemovePaths(专辑B): %v", err)
+	}
+	if err := s.RestorePaths("专辑B", "新目录/专辑B改名"); err != nil {
+		t.Fatalf("改名 RestorePaths: %v", err)
+	}
+	moved := "新目录/专辑B改名/3.mp3"
+	for i, user := range []string{"alice", "bob"} {
+		detail, err := s.GetPlaylist(user, playlistIDs[i])
+		if err != nil {
+			t.Fatalf("%s 改名恢复后 GetPlaylist: %v", user, err)
+		}
+		if detail.Count != 3 || detail.Items[2].Path != moved {
+			t.Fatalf("%s 改名恢复后歌单异常: %+v", user, detail.Items)
+		}
+		found := false
+		tracks, err := s.ListFavorites(user, KindTrack)
+		if err != nil {
+			t.Fatalf("%s 改名恢复后 ListFavorites(track): %v", user, err)
+		}
+		for _, f := range tracks {
+			if f.Path == moved {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("%s 歌曲收藏未跟随新路径，实际: %+v", user, tracks)
+		}
+	}
+
+	// 用户已手动重新添加同一路径：恢复时去重，不产生重复条目与收藏
+	if _, err := s.AddItems("alice", playlistIDs[0], []ItemInput{{Path: "重复/6.mp3", Name: "6.mp3"}}); err != nil {
+		t.Fatalf("AddItems(重复): %v", err)
+	}
+	if err := s.AddFavorite("alice", FavoriteInput{Kind: KindTrack, Path: "重复/6.mp3", Name: "6.mp3"}); err != nil {
+		t.Fatalf("AddFavorite(重复): %v", err)
+	}
+	if err := s.RemovePaths([]string{"重复/6.mp3"}); err != nil {
+		t.Fatalf("RemovePaths(重复): %v", err)
+	}
+	// 模拟用户在两处手动重新添加（先于恢复发生）
+	if _, err := s.AddItems("alice", playlistIDs[0], []ItemInput{{Path: "重复/6.mp3", Name: "6.mp3"}}); err != nil {
+		t.Fatalf("重新 AddItems: %v", err)
+	}
+	if err := s.AddFavorite("alice", FavoriteInput{Kind: KindTrack, Path: "重复/6.mp3", Name: "6.mp3"}); err != nil {
+		t.Fatalf("重新 AddFavorite: %v", err)
+	}
+	if err := s.RestorePaths("重复/6.mp3", "重复/6.mp3"); err != nil {
+		t.Fatalf("RestorePaths(重复): %v", err)
+	}
+	detail, err := s.GetPlaylist("alice", playlistIDs[0])
+	if err != nil {
+		t.Fatalf("去重恢复后 GetPlaylist: %v", err)
+	}
+	dupCount := 0
+	for _, it := range detail.Items {
+		if it.Path == "重复/6.mp3" {
+			dupCount++
+		}
+	}
+	if dupCount != 1 {
+		t.Fatalf("恢复后同一路径应只有 1 条，实际: %d（%+v）", dupCount, detail.Items)
+	}
+	tracks, err := s.ListFavorites("alice", KindTrack)
+	if err != nil {
+		t.Fatalf("去重恢复后 ListFavorites: %v", err)
+	}
+	dupFav := 0
+	for _, f := range tracks {
+		if f.Path == "重复/6.mp3" {
+			dupFav++
+		}
+	}
+	if dupFav != 1 {
+		t.Fatalf("恢复后歌曲收藏应只有 1 条，实际: %d（%+v）", dupFav, tracks)
+	}
+
+	// 歌单在文件停留回收站期间被删除：跳过该条回填，且不报错；
+	// 独立于歌单的歌曲收藏仍应回到原账号
+	if _, err := s.AddItems("alice", playlistIDs[0], []ItemInput{{Path: "待删/5.mp3", Name: "5.mp3"}}); err != nil {
+		t.Fatalf("AddItems(待删): %v", err)
+	}
+	if err := s.AddFavorite("alice", FavoriteInput{Kind: KindTrack, Path: "待删/5.mp3", Name: "5.mp3"}); err != nil {
+		t.Fatalf("AddFavorite(待删): %v", err)
+	}
+	if err := s.RemovePaths([]string{"待删/5.mp3"}); err != nil {
+		t.Fatalf("RemovePaths(待删): %v", err)
+	}
+	if err := s.DeletePlaylist("alice", playlistIDs[0]); err != nil {
+		t.Fatalf("DeletePlaylist: %v", err)
+	}
+	if err := s.RestorePaths("待删/5.mp3", "待删/5.mp3"); err != nil {
+		t.Fatalf("歌单已删除时 RestorePaths 不应报错，实际: %v", err)
+	}
+	found := false
+	tracks, err = s.ListFavorites("alice", KindTrack)
+	if err != nil {
+		t.Fatalf("待删恢复后 ListFavorites: %v", err)
+	}
+	for _, f := range tracks {
+		if f.Path == "待删/5.mp3" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("歌单已删除时歌曲收藏仍应恢复，实际: %+v", tracks)
+	}
+
+	// 全部存档处理完毕后不应有残留行
+	var remaining int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM trashed_refs`).Scan(&remaining); err != nil {
+		t.Fatalf("查询存档残留: %v", err)
+	}
+	if remaining != 0 {
+		t.Fatalf("恢复后存档应清空，实际残留 %d 行", remaining)
+	}
+}

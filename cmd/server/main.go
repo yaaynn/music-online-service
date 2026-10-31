@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"path"
 	"time"
 
 	"golang.org/x/term"
@@ -162,9 +163,33 @@ func (c collectionPathSync) PathsRemoved(paths []string) error {
 }
 
 // PathRelocated 在文件移动/重命名后改写对应引用：
-// 指向旧路径及其子路径的条目跟随到新路径，保证歌单与收藏仍可播放。
+// 普通移动让指向旧路径及其子路径的条目跟随到新路径；
+// 「回收站 → 存储区」的移动是恢复操作：保存到存档表的引用由 RestorePaths 回填。
 func (c collectionPathSync) PathRelocated(oldPath, newPath string) error {
+	// 仅当旧路径位于回收站、新路径落在存储区时才视为恢复；
+	// 回收站内部的移动没有活动引用可跟随，仍走普通改写（自然无操作）
+	if original, ok := originalPathFromTrash(oldPath); ok && !files.IsUnderTrash(newPath) {
+		return c.store.RestorePaths(original, newPath)
+	}
 	return c.store.RelocatePaths(oldPath, newPath)
+}
+
+// originalPathFromTrash 从回收站内的相对路径还原移入前的原路径：
+// ".trash/专辑A/1.mp3" → "专辑A/1.mp3"，".TRASH/..." 等大小写变体同样识别。
+// 不在回收站内或恰为回收站根时返回 ok=false（回收站根没有对应的原路径）。
+func originalPathFromTrash(rel string) (string, bool) {
+	// 先 Clean 再判断：与 files.IsUnderTrash 的判定口径保持一致
+	cleaned := path.Clean(rel)
+	// 回收站根（含大小写变体）不是恢复场景
+	if files.IsTrashRoot(cleaned) {
+		return "", false
+	}
+	// 必须位于回收站目录之下才视为恢复来源
+	if !files.IsUnderTrash(cleaned) {
+		return "", false
+	}
+	// 目录名大小写可能不同，但长度一致，按 "目录名 + 分隔符" 截取剩余部分即可
+	return cleaned[len(files.TrashDirName)+1:], true
 }
 
 // runAddUser 加载配置取得数据库路径，交互式读取两遍口令并创建用户。
