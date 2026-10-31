@@ -57,6 +57,8 @@ export const server = setupServer(
   // 音频流：默认返回一段音频字节（生产环境支持 Range）
   http.get('*/api/media/stream', () =>
     new HttpResponse('音频字节', { headers: { 'Content-Type': 'audio/mpeg' } })),
+  // 音频流存在性探测：播放器用 HEAD 区分「文件不存在」与「格式不支持」，默认文件存在
+  http.head('*/api/media/stream', () => new HttpResponse(null, { status: 200 })),
   // 封面：默认返回一段图片字节
   http.get('*/api/media/cover', () =>
     new HttpResponse('图片字节', { headers: { 'Content-Type': 'image/jpeg' } })),

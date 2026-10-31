@@ -1,5 +1,6 @@
 // 播放器上下文：维护播放队列、播放模式与进度状态，并渲染隐藏的 <audio> 播放载体；
-// 播放失败（浏览器无法解码等）时记录出错曲目并渲染中文提示 + 下载兜底链接，不吞错
+// 播放失败时先用 HEAD 探测区分「文件已不存在」与「格式不支持」：
+// 文件缺失只提示并暂停、保留队列（便于排查目录重构），格式问题沿用下载兜底，不吞错
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { MediaInfo } from '../api/files'
@@ -26,6 +27,8 @@ interface PlayerContextValue {
   position: number
   duration: number
   playError: Track | null
+  // 文件已不存在的曲目：仅暂停并提示，不从队列移除，便于用户排查/修复路径
+  missingNotice: Track | null
   // 播放列表面板是否展开：仅内存状态，不持久化
   queueOpen: boolean
   // 打开/关闭播放列表面板（同一入口切换）
@@ -40,6 +43,8 @@ interface PlayerContextValue {
   seek(sec: number): void
   setVolume(v: number): void
   dismissError(): void
+  // 关闭「文件已不存在」提示（队列与当前曲目保持不变）
+  dismissMissing(): void
   // 移除队列中指定下标的曲目（语义见实现处注释）
   removeAt(i: number): void
   // 清空整个队列并停止播放
@@ -53,6 +58,24 @@ const STORAGE_KEY = 'mos:player'
 
 // 合法的播放模式集合：用于恢复时校验持久化内容
 const PLAY_MODES: PlayMode[] = ['ordered', 'loop', 'shuffle']
+
+// 播放错误判定超时：网络挂起时也要在有限时间内回落到「格式不支持」提示，不阻塞反馈
+const PROBE_TIMEOUT_MS = 3000
+
+// 探测曲目流是否已不存在：HEAD 流地址，404 视为文件被删除/移动。
+// 其他状态、网络异常或超时一律按「不是缺失」处理，交给原有的格式错误兜底，避免误报。
+async function probeMissingFile(path: string): Promise<boolean> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => { controller.abort() }, PROBE_TIMEOUT_MS)
+  try {
+    const resp = await fetch(streamUrl(path), { method: 'HEAD', signal: controller.signal })
+    return resp.status === 404
+  } catch {
+    return false
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 // 持久化快照形状：严格只有 queue/index/mode/position 四个字段（duration 不入库）
 interface PersistedState {
@@ -150,8 +173,15 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const [position, setPosition] = useState(restored.position)
   const [duration, setDuration] = useState(0)
   const [playError, setPlayError] = useState<Track | null>(null)
+  // 文件已不存在提示：与 playError 互斥，只暂停不改队列
+  const [missingNotice, setMissingNotice] = useState<Track | null>(null)
   // 播放列表面板开关：只存在于内存，刷新后恢复为关闭（不属于持久化快照）
   const [queueOpen, setQueueOpen] = useState(false)
+
+  // 当前已设置到 audio 的曲目路径：探测结果返回时用它判断用户是否已切歌
+  const attemptedPathRef = useRef<string | null>(null)
+  // 正在探测的路径：同一路径的错误事件只发起一次 HEAD，避免重复请求
+  const probingPathRef = useRef<string | null>(null)
 
   // 最新状态快照：供 1s 节流的定时器回调读取（渲染期同步，保证回调拿到最新值）
   const snapshotRef = useRef<PersistedState>(restored)
@@ -170,11 +200,15 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     setIndex(idx)
     setPlaying(true)
     setPlayError(null)
+    // 换曲即清除上一次的缺失提示
+    setMissingNotice(null)
     // 换曲时复位进度与时长：避免新曲 timeupdate 到来前进度条沿用上一曲的刻度
     setPosition(0)
     setDuration(0)
     if (audioEl) {
       audioEl.src = streamUrl(tracks[idx].path)
+      // 记录当前实际尝试播放的路径，供异步错误探测判断结果是否过期
+      attemptedPathRef.current = tracks[idx].path
       // play() 可能因格式不支持而 reject（NotSupportedError）：必须 catch，
       // 否则 void 丢弃会变成未处理的 Promise 拒绝；失败细节由 error 事件统一兜底展示
       audioEl.play().catch(() => { /* 失败经 error 事件统一兜底展示 */ })
@@ -257,6 +291,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       setPosition(0)
       setDuration(0)
       setPlayError(null)
+      setMissingNotice(null)
+      attemptedPathRef.current = null
       return
     }
     // 剩余非空：从新队列的同位置起播（删队尾时回落到新队尾），自动播放下一首
@@ -272,6 +308,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     setPosition(0)
     setDuration(0)
     setPlayError(null)
+    setMissingNotice(null)
+    // 清空后不再有任何"当前尝试播放"的路径，未返回的错误探测结果全部作废
+    attemptedPathRef.current = null
   }, [audioEl])
 
   // 进度跳转：写回 audio.currentTime 并同步 UI（jsdom/部分浏览器不立即派发 timeupdate）
@@ -291,6 +330,33 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     setPlayError(null)
   }, [])
 
+  // 关闭「文件已不存在」提示：只隐藏提示，队列与当前曲目保持原样
+  const dismissMissing = useCallback(() => {
+    setMissingNotice(null)
+  }, [])
+
+  // 播放错误归类：HEAD 探测流地址，404 → 文件已不存在提示；
+  // 其他结果 → 沿用原有的格式错误 + 下载兜底。探测结果仅在用户未切歌时生效。
+  const classifyPlaybackError = useCallback(async (failed: Track) => {
+    // 同一路径只发起一次探测，避免 error/play 拒绝连续触发造成重复请求
+    if (probingPathRef.current === failed.path) return
+    probingPathRef.current = failed.path
+    const missing = await probeMissingFile(failed.path)
+    if (probingPathRef.current === failed.path) {
+      probingPathRef.current = null
+    }
+    // 探测期间用户已换曲/清空队列：结果过期，直接丢弃
+    if (attemptedPathRef.current !== failed.path) return
+    if (missing) {
+      // 文件缺失：暂停等待用户处理（可能正在重构目录），不移除队列项
+      setPlayError(null)
+      setMissingNotice(failed)
+    } else {
+      setMissingNotice(null)
+      setPlayError(failed)
+    }
+  }, [])
+
   // 切换播放列表面板：底栏与全屏播放页共用同一开关
   const toggleQueue = useCallback(() => {
     setQueueOpen((open) => !open)
@@ -302,7 +368,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   }, [])
 
   // 绑定 audio 元素事件：timeupdate 同步进度；ended 自动切下一首（顺序队尾由 next 就地停止）；
-  // error 记录出错曲目（播放失败提示由下方 UI 渲染）
+  // error 先复位播放态并异步归类（文件缺失只提示，其余走格式错误兜底）
   useEffect(() => {
     if (!audioEl) return
     const handleTimeUpdate = () => {
@@ -314,9 +380,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       // 先校验会话：媒体流 401 也会触发 error，若会话失效应走全局登录重定向，
       // 而不是误报"该格式无法在线播放"（ensureAuthorized 静默处理失败）
       void ensureAuthorized()
-      if (current !== null) setPlayError(current)
       // 播放失败后音频已经停止：同步复位播放态，避免底栏仍显示"暂停"可续播的假象
       setPlaying(false)
+      if (current !== null) {
+        // 异步判定错误类型：404 提示文件不存在，其他展示格式错误兜底
+        void classifyPlaybackError(current)
+      }
     }
     audioEl.addEventListener('timeupdate', handleTimeUpdate)
     audioEl.addEventListener('ended', handleEnded)
@@ -326,7 +395,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       audioEl.removeEventListener('ended', handleEnded)
       audioEl.removeEventListener('error', handleError)
     }
-  }, [audioEl, next, current])
+  }, [audioEl, next, current, classifyPlaybackError])
 
   // 队列/下标/模式变化：立即落盘，并取消尚未执行的进度节流写入（本次写入已含最新进度）
   useEffect(() => {
@@ -367,6 +436,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     const saved = restored
     if (saved.index < 0 || saved.index >= saved.queue.length) return
     audioEl.src = streamUrl(saved.queue[saved.index].path)
+    // 恢复的曲目即当前尝试源：若加载失败，错误探测需要据此判断结果是否仍有效
+    attemptedPathRef.current = saved.queue[saved.index].path
     // 把恢复的进度同步到音频元素；真实浏览器在元数据加载前可能忽略赋值，故延后到 loadedmetadata
     const syncPosition = () => {
       try {
@@ -387,11 +458,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   // 上下文值随相关状态变化重建
   const value = useMemo<PlayerContextValue>(() => ({
-    queue, current, playing, mode, position, duration, playError, queueOpen,
-    play, toggle, next, prev, setMode, seek, setVolume, dismissError,
+    queue, current, playing, mode, position, duration, playError, missingNotice, queueOpen,
+    play, toggle, next, prev, setMode, seek, setVolume, dismissError, dismissMissing,
     removeAt, clearQueue, toggleQueue, closeQueue,
-  }), [queue, current, playing, mode, position, duration, playError, queueOpen,
-    play, toggle, next, prev, setMode, seek, setVolume, dismissError,
+  }), [queue, current, playing, mode, position, duration, playError, missingNotice, queueOpen,
+    play, toggle, next, prev, setMode, seek, setVolume, dismissError, dismissMissing,
     removeAt, clearQueue, toggleQueue, closeQueue])
 
   return (
@@ -399,6 +470,18 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       {children}
       {/* 隐藏的音频播放载体：src 由 play/next/prev 动态设置，经回调 ref 暴露给状态逻辑 */}
       <audio ref={setAudioEl} preload="auto" style={{ display: 'none' }} />
+      {/* 文件已不存在提示：只提示与暂停，队列保留，便于用户排查目录重构 */}
+      {missingNotice !== null && (
+        <div className="player-error" role="status">
+          <span>
+            「{missingNotice.name}」文件已不存在：{missingNotice.path}
+            （可能已被移动或删除，队列保持不变）
+          </span>
+          <button type="button" className="player-error-dismiss" onClick={dismissMissing}>
+            关闭
+          </button>
+        </div>
+      )}
       {/* 播放失败提示条：含固定中文文案与下载兜底链接 */}
       {playError !== null && (
         <div className="player-error" role="alert">

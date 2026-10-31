@@ -1,9 +1,10 @@
 // 播放器上下文测试：换源播放、队列推进（顺序/循环/随机）、播放暂停交替与错误兜底
 // 音频元素的真实行为依赖 setup.ts 中的 HTMLMediaElement 桩（play/pause/load 空实现），
 // 调用记录通过 vi.spyOn 包裹桩获得；属性赋值（src/currentTime）直接读元素属性断言
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
+import { http, HttpResponse } from 'msw'
 import { downloadUrl } from '../api/files'
 import type { MediaInfo } from '../api/files'
 import { streamUrl } from '../api/media'
@@ -11,6 +12,7 @@ import { PlayerProvider, usePlayer } from './PlayerContext'
 import { FavoritesProvider } from '../collection/FavoritesContext'
 import { PlayerBar } from './PlayerBar'
 import type { Track } from './PlayerContext'
+import { server } from '../test/msw-handlers'
 
 // 构造标签信息（专辑/封面缺省为零值）
 function mediaOf(title: string, artist: string): MediaInfo {
@@ -149,14 +151,14 @@ describe('播放器上下文', () => {
     expect(playSpy).toHaveBeenCalledTimes(2)
   })
 
-  it('TestPlayErrorHint', () => {
+  it('TestPlayErrorHint', async () => {
     const rp = renderPlayer()
     act(() => { rp.player.play([trackA], 0) })
     const audio = document.querySelector('audio')!
     // 模拟媒体加载/解码失败：对 audio 元素派发原生 error 事件
     act(() => { audio.dispatchEvent(new Event('error')) })
-    // 上下文记录出错曲目
-    expect(rp.player.playError).toBe(trackA)
+    // 错误类型经 HEAD 探测后确定：默认探测为 200，走格式错误兜底
+    await waitFor(() => { expect(rp.player.playError).toBe(trackA) })
     // UI 提示包含固定文案，且出现指向下载接口的链接兜底（不吞错）
     expect(screen.getByText(/该格式无法在线播放/)).toBeInTheDocument()
     const link = screen.getByRole('link', { name: '下载该文件' })
@@ -176,8 +178,37 @@ describe('播放器上下文', () => {
     // 真实浏览器中 play() reject 时元素同时派发 error 事件，此处模拟触发兜底路径
     act(() => { audio.dispatchEvent(new Event('error')) })
     // 兜底生效：出错曲目被记录、播放态复位（不会停留在"暂停可续播"假象）
-    expect(rp.player.playError).toBe(trackA)
+    await waitFor(() => { expect(rp.player.playError).toBe(trackA) })
     expect(rp.player.playing).toBe(false)
+  })
+
+  it('TestMissingFileKeepsQueueAndShowsNotice', async () => {
+    // HEAD 探测返回 404：模拟文件被删除或移动（例如重构了目录结构）
+    server.use(http.head('*/api/media/stream', () => new HttpResponse(null, { status: 404 })))
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA, trackB], 0) })
+    const audio = document.querySelector('audio')!
+    act(() => { audio.dispatchEvent(new Event('error')) })
+
+    await waitFor(() => { expect(rp.player.missingNotice).toBe(trackA) })
+    // 按用户选择只提示不移除：队列、当前曲目与持久化内容均保持原样
+    expect(rp.player.queue).toEqual([trackA, trackB])
+    expect(rp.player.current).toBe(trackA)
+    expect(rp.player.playing).toBe(false)
+    expect(rp.player.playError).toBeNull()
+    expect(readSaved().index).toBe(0)
+    expect((readSaved().queue as Track[]).map((t) => t.path)).toEqual(['a.mp3', 'b.mp3'])
+
+    // 提示包含文件名与完整路径，便于定位文件被移动到了哪里
+    expect(screen.getByText(/文件已不存在/)).toBeInTheDocument()
+    expect(screen.getByText(/a\.mp3/)).toBeInTheDocument()
+    // 不再误报为格式问题
+    expect(screen.queryByText(/该格式无法在线播放/)).not.toBeInTheDocument()
+
+    // 关闭提示只清提示，队列仍保持原样
+    act(() => { rp.player.dismissMissing() })
+    expect(rp.player.missingNotice).toBeNull()
+    expect(rp.player.queue).toEqual([trackA, trackB])
   })
 })
 
@@ -335,7 +366,7 @@ describe('播放器队列持久化与移除', () => {
     expect(readSaved()).toEqual({ queue: [], index: -1, mode: 'ordered', position: 0 })
   })
 
-  it('TestClearQueueResetsAllState', () => {
+  it('TestClearQueueResetsAllState', async () => {
     const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause')
     const rp = renderPlayer()
     act(() => { rp.player.play([trackA, trackB], 0) })
@@ -343,7 +374,8 @@ describe('播放器队列持久化与移除', () => {
     act(() => {
       document.querySelector('audio')!.dispatchEvent(new Event('error'))
     })
-    expect(rp.player.playError).toBe(trackA)
+    // 错误类型需等 HEAD 探测完成（默认 200 → 格式错误）后才写入，必须异步等待
+    await waitFor(() => { expect(rp.player.playError).toBe(trackA) })
     act(() => { rp.player.clearQueue() })
     expect(rp.player.queue).toEqual([])
     expect(rp.player.current).toBeNull()
