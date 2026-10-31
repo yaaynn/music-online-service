@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest'
 import { http, HttpResponse } from 'msw'
 import { FavoritesProvider } from './FavoritesContext'
 import { notifyPlaylistsChanged } from './events'
+import { notifyFilesChanged } from '../files/events'
 import { PlaylistDetailPage, PlaylistsPage } from './PlaylistsPage'
 import { PlayerProvider, usePlayer } from '../player/PlayerContext'
 import { server } from '../test/msw-handlers'
@@ -149,6 +150,20 @@ describe('歌单列表页', () => {
     // 列表页监听事件后自动重拉，计数无需手动刷新
     expect(await screen.findByText('2 首')).toBeInTheDocument()
   })
+
+  it('TestListReloadsOnFilesChanged', async () => {
+    // 文件变更（如移动/恢复）后列表页自动重拉
+    const urls: string[] = []
+    server.use(http.get('*/api/playlists', ({ request }) => {
+      urls.push(request.url)
+      return HttpResponse.json({ playlists: [summary(1, '通勤')] })
+    }))
+    renderList()
+    await waitFor(() => expect(urls).toHaveLength(1))
+    // 模拟其他标签页广播文件变更（模块内 300ms 合并窗口）
+    act(() => { notifyFilesChanged() })
+    await waitFor(() => expect(urls).toHaveLength(2), { timeout: 2000 })
+  })
 })
 
 describe('歌单详情页', () => {
@@ -243,5 +258,20 @@ describe('歌单详情页', () => {
     renderDetail(99)
 
     expect(await screen.findByRole('alert')).toHaveTextContent('歌单不存在')
+  })
+
+  it('TestDetailReloadsOnFilesChanged', async () => {
+    // 文件变更后详情页自动重拉：条目路径可能已被后端按新落位路径改写
+    const urls: string[] = []
+    server.use(http.get('*/api/playlists/3', ({ request }) => {
+      urls.push(request.url)
+      return HttpResponse.json(detail)
+    }))
+    renderDetail(3)
+    await waitFor(() => expect(urls).toHaveLength(1))
+    expect(await screen.findByText('第一首')).toBeInTheDocument()
+    // 模拟其他标签页广播文件变更（模块内 300ms 合并窗口）
+    act(() => { notifyFilesChanged() })
+    await waitFor(() => expect(urls).toHaveLength(2), { timeout: 2000 })
   })
 })

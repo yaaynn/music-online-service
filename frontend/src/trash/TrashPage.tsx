@@ -9,6 +9,7 @@ import { listTrash, move } from '../api/files'
 import type { Entry } from '../api/files'
 import { errorMessage } from '../api/client'
 import { EntryList, encodePathSegments } from '../files/EntryList'
+import { notifyFilesChanged } from '../files/events'
 import { usePlayer } from '../player/PlayerContext'
 
 // 把路由通配段规整为回收站相对路径：去掉首尾斜杠，回收站根为 ''
@@ -71,6 +72,8 @@ export function TrashPage() {
         // （原样恢复时两者相同，relocatePaths 内部直接返回；冲突改名时才会真正改写）
         const done = results.find((r) => r.ok && r.finalPath)
         if (done?.finalPath) relocatePaths(rel, done.finalPath)
+        // 广播变更：恢复后其他标签页/页面的音乐库、收藏与歌单需要重新拉取
+        notifyFilesChanged()
         // 恢复成功后刷新列表
         setRefresh((r) => r + 1)
       })

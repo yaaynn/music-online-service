@@ -6,6 +6,7 @@ import { errorMessage } from '../api/client'
 import { fetchLibrary } from '../api/library'
 import type { LibraryResult, LibraryTrack } from '../api/library'
 import { CoverArt } from '../components/CoverArt'
+import { useFilesChanged } from '../files/events'
 import { usePlayer } from '../player/PlayerContext'
 import type { Track } from '../player/PlayerContext'
 import { AddToPlaylistButton } from './AddToPlaylist'
@@ -57,6 +58,10 @@ export function FavoritesPage() {
     if (library !== null || libraryLoading || libraryError !== '') return
     void loadLibrary()
   }, [library, libraryLoading, libraryError, loadLibrary])
+
+  // 文件变更后重新解析音乐库：改名/移动会让收藏快照的 path 与曲目解析失效；
+  // 收藏数据本身由 FavoritesContext 统一刷新
+  useFilesChanged(() => { void loadLibrary() })
 
   // 曲目路径 → 曲目与所属专辑分组：单曲标签可能为空，用分组上的专辑/歌手兜底
   const trackMeta = useMemo(() => {

@@ -14,6 +14,7 @@ import { VideoModal } from '../player/VideoModal'
 import { EntryList, encodePathSegments } from './EntryList'
 import { MkdirDialog, RenameDialog, MoveDialog, ConfirmDialog, summarizeMoveResults } from './Dialogs'
 import { UploadButton } from '../upload/UploadButton'
+import { notifyFilesChanged } from './events'
 
 // 把路由通配段规整为目录相对路径：去掉首尾斜杠，根目录为 ''
 function normalizePath(wild: string | undefined): string {
@@ -132,6 +133,8 @@ export function FilesPage() {
         if (r.ok && r.finalPath) relocatePaths(r.src, r.finalPath)
       }
     }
+    // 有成功项时广播文件变更：其他标签页/页面需要重新拉取音乐库、收藏与歌单
+    if (results.some((r) => r.ok)) notifyFilesChanged()
     setRefresh((r) => r + 1)
     setSelected(new Set())
   }
@@ -225,6 +228,8 @@ export function FilesPage() {
           onDone={(newPath) => {
             // 重命名成功后先迁移播放队列，再刷新当前目录列表
             relocatePaths(dialog.relPath, newPath)
+            // 广播变更：其他标签页的音乐库/收藏/歌单需要按新路径重新拉取
+            notifyFilesChanged()
             setRefresh((r) => r + 1)
           }}
         />

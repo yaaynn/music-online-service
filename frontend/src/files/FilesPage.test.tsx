@@ -10,17 +10,20 @@ import { streamUrl } from '../api/media'
 import { downloadUrl } from '../api/files'
 import type { Entry } from '../api/files'
 import { FilesPage } from './FilesPage'
+import { useFilesChanged } from './events'
 import { PlayerProvider, usePlayer } from '../player/PlayerContext'
 import { renderWithProviders, getTestLocation } from '../test/helpers'
 import { server } from '../test/msw-handlers'
 
 // 在指定 /files 子路径下以已登录状态渲染文件页（含播放器 Provider，模拟 AppLayout 挂载层级）
 // （MemoryRouter 内挂通配路由，让 useParams 能解析出目录相对路径）
-function renderFilesPage(route: string, probe = false) {
+function renderFilesPage(route: string, probe = false, watchFiles = false) {
   return renderWithProviders(
     <PlayerProvider>
       {/* 播放接入用例的探针：观察播放队列内容 */}
       {probe && <ProbePlayer />}
+      {/* 文件变更广播用例的探针：观察订阅回调次数 */}
+      {watchFiles && <ProbeFilesChanged />}
       <Routes>
         <Route path="/files/*" element={<FilesPage />} />
       </Routes>
@@ -33,6 +36,13 @@ function renderFilesPage(route: string, probe = false) {
 let latestPlayer: ReturnType<typeof usePlayer> | null = null
 function ProbePlayer() {
   latestPlayer = usePlayer()
+  return null
+}
+
+// 文件变更事件探针：记录订阅回调次数，供「操作成功后广播」断言
+let filesChangedCount = 0
+function ProbeFilesChanged() {
+  useFilesChanged(() => { filesChangedCount += 1 })
   return null
 }
 
@@ -547,5 +557,62 @@ describe('目录浏览页 · 文件操作', () => {
     await user.type(screen.getByLabelText('目标目录'), 'b')
     await user.click(screen.getByRole('button', { name: '确定' }))
     await waitFor(() => expect(latestPlayer!.queue[0].path).toBe('b/f1.mp3'))
+  })
+
+  it('TestRenameNotifiesFilesChanged', async () => {
+    // 重命名成功后广播文件变更：订阅方（其他标签页的音乐库等）据此重拉
+    trackEntries([fileEntry('旧.mp3')])
+    server.use(
+      http.post('*/api/files/rename', () => HttpResponse.json({ path: 'a/新名.mp3' })),
+    )
+    filesChangedCount = 0
+    renderFilesPage('/files/a', false, true)
+    await screen.findByText('旧.mp3')
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '重命名 旧.mp3' }))
+    const input = screen.getByLabelText('新名称')
+    await user.clear(input)
+    await user.type(input, '新名.mp3')
+    await user.click(screen.getByRole('button', { name: '确定' }))
+    // 广播经 300ms 合并窗口后送达订阅方
+    await waitFor(() => expect(filesChangedCount).toBe(1), { timeout: 2000 })
+  })
+
+  it('TestBatchMoveNotifiesFilesChangedOnce', async () => {
+    // 批量移动成功：有成功项时整批只广播一次（不是逐项广播）
+    trackEntries([fileEntry('f1.mp3')])
+    server.use(
+      http.post('*/api/files/move', () =>
+        HttpResponse.json([{ src: 'a/f1.mp3', ok: true, finalPath: 'b/f1.mp3' }])),
+    )
+    filesChangedCount = 0
+    renderFilesPage('/files/a', false, true)
+    await screen.findByText('f1.mp3')
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('checkbox', { name: '选择 f1.mp3' }))
+    await user.click(screen.getByRole('button', { name: '移动' }))
+    await user.type(screen.getByLabelText('目标目录'), 'b')
+    await user.click(screen.getByRole('button', { name: '确定' }))
+    await waitFor(() => expect(filesChangedCount).toBe(1), { timeout: 2000 })
+  })
+
+  it('TestTrashAllFailNotifiesNothing', async () => {
+    const { paths } = trackEntries([fileEntry('f1.txt')])
+    // 全部失败时没有任何数据变化，不应广播刷新
+    server.use(
+      http.post('*/api/files/trash', () =>
+        HttpResponse.json([{ src: 'a/f1.txt', ok: false, error: '系统找不到指定的路径' }])),
+    )
+    filesChangedCount = 0
+    renderFilesPage('/files/a', false, true)
+    await screen.findByText('f1.txt')
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('checkbox', { name: '选择 f1.txt' }))
+    await user.click(screen.getByRole('button', { name: '删除' }))
+    await user.click(screen.getByRole('button', { name: '确定' }))
+    // 等操作完成并越过 300ms 合并窗口后仍未收到广播
+    await waitFor(() => expect(paths).toEqual(['a', 'a']))
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    expect(filesChangedCount).toBe(0)
   })
 })

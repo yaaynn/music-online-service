@@ -11,6 +11,7 @@ import type { LibraryAlbum, LibraryResult, LibraryTrack } from '../api/library'
 import { CoverArt } from '../components/CoverArt'
 import { AddToPlaylistButton } from '../collection/AddToPlaylist'
 import { FavoriteAlbumButton, FavoriteArtistButton, FavoriteTrackButton } from '../collection/FavoriteButtons'
+import { useFilesChanged } from '../files/events'
 import { usePlayer } from '../player/PlayerContext'
 import type { Track } from '../player/PlayerContext'
 
@@ -116,6 +117,10 @@ export function LibraryPage() {
       requestIdRef.current += 1
     }
   }, [load])
+
+  // 其他标签页/设备完成文件操作后自动重拉；不带 refresh=1，
+  // 后端已在文件变化时失效缓存，重拉即可拿到最新扫描结果
+  useFilesChanged(() => { load(false) })
 
   // 从最新数据派生专辑详情：键存在但专辑已消失时得到 null（按网格展示），
   // 专辑仍在但曲目/封面变化时自动使用新对象，避免持有过期引用

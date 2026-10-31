@@ -8,6 +8,7 @@ import { completeUpload, uploadFile } from '../api/upload'
 import type { UploadSession } from '../api/upload'
 import { UploadSessionError } from '../api/upload'
 import { UploadConflictDialog } from '../files/Dialogs'
+import { notifyFilesChanged } from '../files/events'
 
 // 上传按钮组件
 export function UploadButton({ currentPath, onUploaded }: {
@@ -41,8 +42,8 @@ export function UploadButton({ currentPath, onUploaded }: {
   }
 
   // 上传单个文件；返回是否继续处理后续文件（false 表示用户取消、中止队列）；
-  // failures 收集本批失败文件名，供全部处理结束后统一汇总
-  const uploadOne = async (file: File, failures: string[]): Promise<boolean> => {
+  // failures 收集本批失败文件名，onSuccess 标记该文件确实成功落位（供批次结束后广播变更）
+  const uploadOne = async (file: File, failures: string[], onSuccess: () => void): Promise<boolean> => {
     setProgress({ name: file.name, percent: 0 })
     try {
       await uploadFile(currentPath, file, (sent, total) => {
@@ -52,6 +53,7 @@ export function UploadButton({ currentPath, onUploaded }: {
           percent: total === 0 ? 100 : Math.round((sent / total) * 100),
         })
       })
+      onSuccess()
       return true
     } catch (e) {
       // 非 409 失败（网络/401/404/500 等）：init 之后的错误都被包成 UploadSessionError，
@@ -72,6 +74,7 @@ export function UploadButton({ currentPath, onUploaded }: {
         if (choice === 'skip') return true    // 跳过：放弃该文件，继续队列
         try {
           await completeUpload(session, choice)
+          onSuccess()
           return true
         } catch (retryErr) {
           // 改名后仍冲突：更新原因并重新弹框，等待用户再次输入
@@ -94,8 +97,10 @@ export function UploadButton({ currentPath, onUploaded }: {
     setError('')
     // 本批失败文件名：结束后给出汇总提示
     const failures: string[] = []
+    // 本批是否至少有一个文件成功落位：用于广播文件变更（跳过/取消不计入）
+    let anyUploaded = false
     for (const file of Array.from(files)) {
-      const keep = await uploadOne(file, failures)
+      const keep = await uploadOne(file, failures, () => { anyUploaded = true })
       if (!keep) break
     }
     setBusy(false)
@@ -104,6 +109,8 @@ export function UploadButton({ currentPath, onUploaded }: {
     if (failures.length > 0) {
       setError(`${failures.length} 个文件上传失败：${failures.join('、')}`)
     }
+    // 有成功项时广播一次文件变更：其他标签页/页面的音乐库等需要重新拉取
+    if (anyUploaded) notifyFilesChanged()
     onUploaded()
   }
 

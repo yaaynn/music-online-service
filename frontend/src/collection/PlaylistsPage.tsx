@@ -17,6 +17,7 @@ import { FavoriteTrackButton } from './FavoriteButtons'
 import { AddToPlaylistButton } from './AddToPlaylist'
 import { playlistItemToTrack } from './queue'
 import { usePlaylistsChanged } from './events'
+import { useFilesChanged } from '../files/events'
 import { usePlayer } from '../player/PlayerContext'
 
 // 名称前端校验：与后端保持一致（去空白后 1–50 字符），减少无效请求
@@ -64,6 +65,9 @@ export function PlaylistsPage() {
 
   // 其他组件加曲/新建歌单后自动刷新计数
   usePlaylistsChanged(() => { void load() })
+
+  // 文件变更后重拉：后端在改名/移动/删除/恢复时会同步改写歌单条目路径
+  useFilesChanged(() => { void load() })
 
   // 新建歌单
   const submitCreate = async (e: FormEvent) => {
@@ -326,6 +330,9 @@ export function PlaylistDetailPage() {
 
   // 其他入口（如本页的「添加到歌单」浮层）加曲后自动重拉详情与计数
   usePlaylistsChanged(() => { void load() })
+
+  // 文件变更后重拉详情：条目路径可能已被后端按新落位路径改写
+  useFilesChanged(() => { void load() })
 
   // 播放队列：由详情条目派生，元数据使用加入时的快照
   const queue = useMemo(

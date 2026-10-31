@@ -1,7 +1,7 @@
 // 音乐库页测试：专辑聚合渲染、专辑详情进入/返回、播放全部队列、
 // 歌手视图与歌手详情播放、空库引导链接、刷新请求携带 refresh=1
 import { describe, expect, it } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { http, HttpResponse } from 'msw'
@@ -9,6 +9,7 @@ import type { LibraryResult } from '../api/library'
 import { FavoritesProvider } from '../collection/FavoritesContext'
 import { PlayerProvider, usePlayer } from '../player/PlayerContext'
 import { LibraryPage } from './LibraryPage'
+import { notifyFilesChanged } from '../files/events'
 import { server } from '../test/msw-handlers'
 
 // 聚合样例：专辑 A（歌手甲，2 首）、专辑 B（歌手乙，1 首带封面）
@@ -220,5 +221,24 @@ describe('音乐库页', () => {
     await user.click(screen.getByRole('button', { name: '刷新音乐库' }))
     await waitFor(() => expect(urls).toHaveLength(2))
     expect(urls[1]).toContain('refresh=1')
+  })
+
+  it('TestReloadsOnFilesChanged', async () => {
+    // 其他标签页/设备完成文件操作后：音乐库自动重拉，且不带 refresh=1
+    // （后端已在文件变化时失效缓存，无需强制刷新参数）
+    const urls: string[] = []
+    server.use(
+      http.get('*/api/library', ({ request }) => {
+        urls.push(request.url)
+        return HttpResponse.json(sampleLibrary)
+      }),
+    )
+    renderLibrary()
+    await waitFor(() => expect(urls).toHaveLength(1))
+    expect(await screen.findByText('专辑A')).toBeInTheDocument()
+    // 模拟其他标签页广播文件变更（模块内 300ms 合并窗口）
+    act(() => { notifyFilesChanged() })
+    await waitFor(() => expect(urls).toHaveLength(2), { timeout: 2000 })
+    expect(urls[1]).not.toContain('refresh=1')
   })
 })

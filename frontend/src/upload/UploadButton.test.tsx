@@ -216,6 +216,21 @@ describe('上传按钮', () => {
     expect(await screen.findByText('1 个文件上传失败：f1.bin')).toBeInTheDocument()
   })
 
+  it('TestSuccessNotifiesFilesChanged', async () => {
+    // 上传成功落位后广播文件变更：其他标签页/页面的音乐库等需要重拉
+    let uploaded = false
+    renderWithProviders(
+      <UploadButton currentPath="a" onUploaded={() => { uploaded = true }} />,
+      { user: 'alice' },
+    )
+    const user = userEvent.setup()
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    await user.upload(input, new File([new Uint8Array(10)], 'ok.bin'))
+    await waitFor(() => expect(uploaded).toBe(true))
+    // 信标写入 localStorage 即代表广播已发出（默认 complete handler 返回成功）
+    expect(localStorage.getItem('mos:files-changed-at')).not.toBeNull()
+  })
+
   it('TestDownloadUnauthorizedNoNavigation', async () => {
     // 会话失效：点击下载先经 ensureAuthorized 的 me 请求，401 广播后不得发起下载导航
     renderWithProviders(

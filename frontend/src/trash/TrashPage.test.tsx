@@ -7,6 +7,7 @@ import { Route, Routes } from 'react-router-dom'
 import { http, HttpResponse } from 'msw'
 import type { Entry } from '../api/files'
 import { TrashPage } from './TrashPage'
+import { useFilesChanged } from '../files/events'
 import { PlayerProvider, usePlayer } from '../player/PlayerContext'
 import { renderWithProviders } from '../test/helpers'
 import { server } from '../test/msw-handlers'
@@ -14,11 +15,13 @@ import { server } from '../test/msw-handlers'
 // 在指定 /trash 子路径下以已登录状态渲染回收站页
 // （MemoryRouter 内挂通配路由，让 useParams 能解析出回收站相对路径；
 //  TrashPage 依赖播放器上下文，须与 AppLayout 一致包上 PlayerProvider）
-function renderTrashPage(route: string, probe = false) {
+function renderTrashPage(route: string, probe = false, watchFiles = false) {
   return renderWithProviders(
     <PlayerProvider>
       {/* 队列路径跟随用例的探针：观察播放队列内容 */}
       {probe && <ProbePlayer />}
+      {/* 文件变更广播用例的探针：观察订阅回调次数 */}
+      {watchFiles && <ProbeFilesChanged />}
       <Routes>
         <Route path="/trash/*" element={<TrashPage />} />
       </Routes>
@@ -31,6 +34,13 @@ function renderTrashPage(route: string, probe = false) {
 let latestPlayer: ReturnType<typeof usePlayer> | null = null
 function ProbePlayer() {
   latestPlayer = usePlayer()
+  return null
+}
+
+// 文件变更事件探针：记录订阅回调次数，供「恢复成功后广播」断言
+let filesChangedCount = 0
+function ProbeFilesChanged() {
+  useFilesChanged(() => { filesChangedCount += 1 })
   return null
 }
 
@@ -138,6 +148,21 @@ describe('回收站页', () => {
     await user.click(screen.getByRole('button', { name: '恢复 a.mp3' }))
     // 队列路径改写为实际落位路径，避免恢复后仍指向旧路径而判为缺失
     await waitFor(() => expect(latestPlayer!.queue[0].path).toBe('a (1).mp3'))
+  })
+
+  it('TestRestoreNotifiesFilesChanged', async () => {
+    // 恢复成功后广播文件变更：其他标签页/页面的音乐库、收藏与歌单需要重新拉取
+    trackTrashList([trashEntry('a.mp3')])
+    server.use(
+      http.post('*/api/files/move', () =>
+        HttpResponse.json([{ src: '.trash/a.mp3', ok: true, finalPath: 'a.mp3' }])),
+    )
+    filesChangedCount = 0
+    renderTrashPage('/trash', false, true)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: '恢复 a.mp3' }))
+    // 广播经 300ms 合并窗口后送达订阅方
+    await waitFor(() => expect(filesChangedCount).toBe(1), { timeout: 2000 })
   })
 
   it('TestBreadcrumbEncodesSpecialChars', async () => {

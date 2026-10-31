@@ -1,6 +1,6 @@
 // 收藏页测试：三类标签页、歌曲收藏的乐观更新与失败回滚、添加到歌单浮层。
 // 收藏上下文在真实 Provider 内运行，接口经 MSW 覆盖，覆盖前端与后端契约的衔接。
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it } from 'vitest'
@@ -8,6 +8,7 @@ import { http, HttpResponse } from 'msw'
 import { FavoritesPage } from './FavoritesPage'
 import { FavoritesProvider } from './FavoritesContext'
 import { PlayerProvider, usePlayer } from '../player/PlayerContext'
+import { notifyFilesChanged } from '../files/events'
 import { server } from '../test/msw-handlers'
 
 // 固定时间戳
@@ -169,5 +170,35 @@ describe('收藏页', () => {
 
     // 成功提示保留在浮层内
     expect(await screen.findByText('已添加到「通勤」')).toBeInTheDocument()
+  })
+
+  it('TestReloadsOnFilesChanged', async () => {
+    // 文件变更广播后：收藏上下文（三类）与音乐库都重新拉取，
+    // 使后端改写后的收藏路径与曲目解析在本页生效
+    const favoriteUrls: string[] = []
+    const libraryUrls: string[] = []
+    server.use(
+      http.get('*/api/favorites', ({ request }) => {
+        favoriteUrls.push(request.url)
+        return HttpResponse.json({ items: [] })
+      }),
+      http.get('*/api/library', ({ request }) => {
+        libraryUrls.push(request.url)
+        return HttpResponse.json({
+          scannedAt: T,
+          trackCount: 0,
+          albums: [],
+          artists: [],
+        })
+      }),
+    )
+    renderPage()
+    // 初始：三类收藏各一次 + 音乐库一次
+    await waitFor(() => expect(favoriteUrls).toHaveLength(3))
+    await waitFor(() => expect(libraryUrls).toHaveLength(1))
+    // 模拟其他标签页完成文件操作后的广播（模块内 300ms 合并窗口）
+    act(() => { notifyFilesChanged() })
+    await waitFor(() => expect(favoriteUrls).toHaveLength(6), { timeout: 2000 })
+    await waitFor(() => expect(libraryUrls).toHaveLength(2), { timeout: 2000 })
   })
 })

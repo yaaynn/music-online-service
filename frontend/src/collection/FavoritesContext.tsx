@@ -5,6 +5,7 @@ import type { ReactNode } from 'react'
 import { errorMessage } from '../api/client'
 import { addFavorite, fetchFavorites, favoriteKey, removeFavorite } from '../api/collection'
 import type { Favorite, FavoriteKey, FavoriteKind } from '../api/collection'
+import { useFilesChanged } from '../files/events'
 
 // 可收藏歌曲的最小信息：播放队列 Track 与音乐库曲目都满足该形状
 export interface FavoriteTrackTarget {
@@ -82,6 +83,10 @@ export function FavoritesProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void load()
   }, [load])
+
+  // 文件变更后重新拉取：后端会在改名/移动/删除/恢复时同步改写收藏路径，
+  // 其他标签页或设备上的操作需在此处生效
+  useFilesChanged(() => { void load() })
 
   // 已收藏对象的键集合：O(1) 判断 ♥ 是否激活
   const favoriteKeys = useMemo(() => {

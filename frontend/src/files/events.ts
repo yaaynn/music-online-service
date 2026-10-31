@@ -1,0 +1,96 @@
+// 文件变更广播：任一标签页完成文件操作（上传/重命名/移动/删除/恢复）后，
+// 通知所有已打开的文件相关页面（音乐库/收藏/歌单）重新拉取数据。
+// 三条通知通道：
+// - 本标签页：window 自定义事件（storage 事件不会派发给写入方自身）
+// - 其他标签页：写入 localStorage 触发 storage 事件（同源标签页共享）
+// - 其他设备：浏览器无推送通道，切回页面（focus / 重新可见）时补一次刷新
+import { useEffect, useRef } from 'react'
+
+// 跨标签页信标键：值只需每次变化，写入当前时刻便于排查
+const FILES_CHANGED_KEY = 'mos:files-changed-at'
+// 本标签页内的自定义事件名
+const FILES_CHANGED_EVENT = 'files-changed'
+// 事件合并窗口：批量操作会连续广播多次，合并为一次刷新（300ms）
+const EVENT_DEBOUNCE_MS = 300
+// 焦点刷新节流间隔：30 秒内最多补刷一次，避免频繁切窗重复请求
+const FOCUS_REFRESH_MS = 30_000
+
+// 广播文件数据已变更；调用方应在「有成功项」的操作完成后调用
+export function notifyFilesChanged(): void {
+  try {
+    // 写入时间戳：其他标签页凭 storage 事件感知本次变更
+    localStorage.setItem(FILES_CHANGED_KEY, String(Date.now()))
+  } catch {
+    // localStorage 不可用（隐私模式配额受限等）时降级为仅本标签页生效，
+    // 不抛出异常影响文件操作本身
+  }
+  window.dispatchEvent(new Event(FILES_CHANGED_EVENT))
+}
+
+// 订阅文件变更：事件触发时调用 handler（通常是重新拉取当前页面数据）。
+// opts.refreshOnFocus 默认 true：切回本页时补一次刷新，覆盖其他设备的修改。
+export function useFilesChanged(
+  handler: () => void,
+  opts?: { refreshOnFocus?: boolean },
+): void {
+  // 用 ref 保存最新 handler，避免调用方必须 useCallback 包裹才能避免重复订阅
+  const handlerRef = useRef(handler)
+  handlerRef.current = handler
+  // 最近一次刷新时刻：初始化为挂载时刻，避免首帧聚焦与首次加载重复请求
+  const lastRefreshRef = useRef(Date.now())
+  // 是否在聚焦/页面重新可见时刷新（默认开启，覆盖跨设备场景）
+  const refreshOnFocus = opts?.refreshOnFocus ?? true
+
+  useEffect(() => {
+    // 事件合并定时器：窗口期内的多次触发只执行最后一次
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const schedule = () => {
+      if (timer !== null) clearTimeout(timer)
+      timer = setTimeout(() => {
+        timer = null
+        // 记录刷新时刻，使紧随其后的聚焦补刷被节流跳过
+        lastRefreshRef.current = Date.now()
+        handlerRef.current()
+      }, EVENT_DEBOUNCE_MS)
+    }
+
+    // 本标签页广播：当前页面内的操作完成后通知
+    const onLocalChange = () => {
+      schedule()
+    }
+
+    // 其他标签页广播：key 为 null 表示 localStorage.clear()，一并视为文件变更
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === null || e.key === FILES_CHANGED_KEY) schedule()
+    }
+
+    // 聚焦/可见性恢复：无推送通道时补刷；已有事件刷新排队时并入该次
+    const maybeRefreshOnFocus = () => {
+      if (!refreshOnFocus) return
+      if (timer !== null) return
+      const now = Date.now()
+      // 30 秒节流：focus 与 visibilitychange 常连续触发，避免发出两次请求
+      if (now - lastRefreshRef.current < FOCUS_REFRESH_MS) return
+      lastRefreshRef.current = now
+      handlerRef.current()
+    }
+
+    // 页面重新可见视为一次聚焦（切换标签页/从后台返回）
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') maybeRefreshOnFocus()
+    }
+
+    window.addEventListener(FILES_CHANGED_EVENT, onLocalChange)
+    window.addEventListener('storage', onStorage)
+    window.addEventListener('focus', maybeRefreshOnFocus)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      // 卸载时取消排队中的刷新，避免向已卸载页面写状态
+      if (timer !== null) clearTimeout(timer)
+      window.removeEventListener(FILES_CHANGED_EVENT, onLocalChange)
+      window.removeEventListener('storage', onStorage)
+      window.removeEventListener('focus', maybeRefreshOnFocus)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [refreshOnFocus])
+}
