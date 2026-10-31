@@ -9,7 +9,7 @@ import { listTrash, move } from '../api/files'
 import type { Entry } from '../api/files'
 import { errorMessage } from '../api/client'
 import { EntryList, encodePathSegments } from '../files/EntryList'
-import { notifyFilesChanged } from '../files/events'
+import { notifyFilesChanged, useFilesChanged } from '../files/events'
 import { usePlayer } from '../player/PlayerContext'
 
 // 把路由通配段规整为回收站相对路径：去掉首尾斜杠，回收站根为 ''
@@ -50,6 +50,10 @@ export function TrashPage() {
       cancelled = true
     }
   }, [path, refresh])
+
+  // 其他标签页/设备完成文件操作（删除进回收站、恢复等）后重拉回收站；
+  // 本页恢复已就地刷新，忽略本页广播避免重复请求与加载态闪烁
+  useFilesChanged(() => { setRefresh((r) => r + 1) }, { ignoreLocal: true })
 
   // 恢复按钮回调：relPath 为条目相对 .trash 的路径（当前回收站相对路径/name，根级时即 name）
   const handleRestore = (relPath: string) => {

@@ -14,7 +14,7 @@ import { VideoModal } from '../player/VideoModal'
 import { EntryList, encodePathSegments } from './EntryList'
 import { MkdirDialog, RenameDialog, MoveDialog, ConfirmDialog, summarizeMoveResults } from './Dialogs'
 import { UploadButton } from '../upload/UploadButton'
-import { notifyFilesChanged } from './events'
+import { notifyFilesChanged, useFilesChanged } from './events'
 
 // 把路由通配段规整为目录相对路径：去掉首尾斜杠，根目录为 ''
 function normalizePath(wild: string | undefined): string {
@@ -84,6 +84,14 @@ export function FilesPage() {
     setSelected(new Set())
     setNotice('')
   }, [path])
+
+  // 其他标签页/设备完成文件操作后重拉当前目录；
+  // 本页操作已在各入口就地刷新，忽略本页广播避免重复请求与加载态闪烁
+  useFilesChanged(() => {
+    // 外部变更可能让已勾选路径失效，先清空多选再重拉列表
+    setSelected(new Set())
+    setRefresh((r) => r + 1)
+  }, { ignoreLocal: true })
 
   // 点击面包屑项导航到对应目录（'' 表示根目录）；
   // path 段逐段编码，目录名含 # ? % 时不会被解析成 hash/query（API 仍用未编码的 path 状态）

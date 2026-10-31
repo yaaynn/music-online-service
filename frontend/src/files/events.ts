@@ -29,9 +29,11 @@ export function notifyFilesChanged(): void {
 
 // 订阅文件变更：事件触发时调用 handler（通常是重新拉取当前页面数据）。
 // opts.refreshOnFocus 默认 true：切回本页时补一次刷新，覆盖其他设备的修改。
+// opts.ignoreLocal 默认 false：为 true 时跳过本页广播（页面自身操作已就地刷新，
+// 再次订阅本页事件会造成重复请求）；跨标签页 storage 与聚焦补刷不受影响。
 export function useFilesChanged(
   handler: () => void,
-  opts?: { refreshOnFocus?: boolean },
+  opts?: { refreshOnFocus?: boolean; ignoreLocal?: boolean },
 ): void {
   // 用 ref 保存最新 handler，避免调用方必须 useCallback 包裹才能避免重复订阅
   const handlerRef = useRef(handler)
@@ -40,6 +42,8 @@ export function useFilesChanged(
   const lastRefreshRef = useRef(Date.now())
   // 是否在聚焦/页面重新可见时刷新（默认开启，覆盖跨设备场景）
   const refreshOnFocus = opts?.refreshOnFocus ?? true
+  // 是否忽略本页广播（默认不忽略）
+  const ignoreLocal = opts?.ignoreLocal ?? false
 
   useEffect(() => {
     // 事件合并定时器：窗口期内的多次触发只执行最后一次
@@ -56,6 +60,8 @@ export function useFilesChanged(
 
     // 本标签页广播：当前页面内的操作完成后通知
     const onLocalChange = () => {
+      // 本页操作已就地刷新数据，跳过本页广播可避免二次请求与加载态闪烁
+      if (ignoreLocal) return
       schedule()
     }
 
@@ -92,5 +98,5 @@ export function useFilesChanged(
       window.removeEventListener('focus', maybeRefreshOnFocus)
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
-  }, [refreshOnFocus])
+  }, [refreshOnFocus, ignoreLocal])
 }

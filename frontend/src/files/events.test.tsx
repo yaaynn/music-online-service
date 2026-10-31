@@ -8,7 +8,7 @@ import { notifyFilesChanged, useFilesChanged } from './events'
 const AFTER_DEBOUNCE_MS = 400
 
 // 构造订阅探针：返回 handler 与卸载函数
-function setup(opts?: { refreshOnFocus?: boolean }) {
+function setup(opts?: { refreshOnFocus?: boolean; ignoreLocal?: boolean }) {
   const handler = vi.fn()
   const view = renderHook(() => useFilesChanged(handler, opts))
   return { handler, unmount: view.unmount }
@@ -74,6 +74,19 @@ describe('文件变更事件', () => {
     now += 31_000
     act(() => { window.dispatchEvent(new Event('focus')) })
     expect(handler).not.toHaveBeenCalled()
+  })
+
+  it('TestIgnoreLocalStillHandlesStorage', async () => {
+    const { handler } = setup({ ignoreLocal: true })
+    // 本页广播被忽略：页面自身操作已就地刷新，订阅方不应重复请求
+    act(() => { notifyFilesChanged() })
+    await new Promise((resolve) => setTimeout(resolve, AFTER_DEBOUNCE_MS))
+    expect(handler).not.toHaveBeenCalled()
+    // 其他标签页的 storage 通知不受 ignoreLocal 影响
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'mos:files-changed-at' }))
+    })
+    await waitFor(() => expect(handler).toHaveBeenCalledTimes(1))
   })
 
   it('TestUnmountCancelsPendingRefresh', async () => {

@@ -10,7 +10,7 @@ import { streamUrl } from '../api/media'
 import { downloadUrl } from '../api/files'
 import type { Entry } from '../api/files'
 import { FilesPage } from './FilesPage'
-import { useFilesChanged } from './events'
+import { notifyFilesChanged, useFilesChanged } from './events'
 import { PlayerProvider, usePlayer } from '../player/PlayerContext'
 import { renderWithProviders, getTestLocation } from '../test/helpers'
 import { server } from '../test/msw-handlers'
@@ -614,5 +614,27 @@ describe('目录浏览页 · 文件操作', () => {
     await waitFor(() => expect(paths).toEqual(['a', 'a']))
     await new Promise((resolve) => setTimeout(resolve, 400))
     expect(filesChangedCount).toBe(0)
+  })
+
+  it('TestExternalChangeRefreshesListAndClearsSelection', async () => {
+    // 其他标签页完成文件操作后，已打开的文件页必须重拉列表；
+    // 本页广播被忽略，避免自身操作已刷新后再次请求
+    const { paths } = trackEntries([fileEntry('f1.mp3')])
+    renderFilesPage('/files/a')
+    expect(await screen.findByText('f1.mp3')).toBeInTheDocument()
+    // 本页广播：等待越过 300ms 合并窗口后仍无额外请求
+    act(() => { notifyFilesChanged() })
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    expect(paths).toEqual(['a'])
+    // 勾选一项后模拟其他标签页的 storage 广播
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('checkbox', { name: '选择 f1.mp3' }))
+    expect(screen.getByRole('button', { name: '移动' })).toBeInTheDocument()
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'mos:files-changed-at' }))
+    })
+    // 列表重拉一次，且多选被清空（外部变更后旧路径可能已失效）
+    await waitFor(() => expect(paths).toEqual(['a', 'a']), { timeout: 2000 })
+    await waitFor(() => expect(screen.queryByRole('button', { name: '移动' })).not.toBeInTheDocument())
   })
 })

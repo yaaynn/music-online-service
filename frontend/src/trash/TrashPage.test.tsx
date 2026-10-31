@@ -193,4 +193,17 @@ describe('回收站页', () => {
       fetchSpy.mockRestore()
     }
   })
+
+  it('TestExternalChangeRefreshesTrash', async () => {
+    // 其他标签页删除/恢复文件后，已打开的回收站列表自动重拉
+    const { paths } = trackTrashList([trashEntry('a.mp3')])
+    renderTrashPage('/trash')
+    expect(await screen.findByRole('button', { name: '恢复 a.mp3' })).toBeInTheDocument()
+    expect(paths).toEqual([''])
+    // 模拟其他标签页的 storage 广播（300ms 合并窗口后触发重拉）
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'mos:files-changed-at' }))
+    })
+    await waitFor(() => expect(paths).toEqual(['', '']), { timeout: 2000 })
+  })
 })
