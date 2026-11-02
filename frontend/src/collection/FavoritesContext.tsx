@@ -6,6 +6,7 @@ import { errorMessage } from '../api/client'
 import { addFavorite, fetchFavorites, favoriteKey, removeFavorite } from '../api/collection'
 import type { Favorite, FavoriteKey, FavoriteKind } from '../api/collection'
 import { useFilesChanged } from '../files/events'
+import { notifyFavoritesChanged, useFavoritesChanged } from './events'
 
 // 可收藏歌曲的最小信息：播放队列 Track 与音乐库曲目都满足该形状
 export interface FavoriteTrackTarget {
@@ -88,6 +89,10 @@ export function FavoritesProvider({ children }: { children: ReactNode }) {
   // 其他标签页或设备上的操作需在此处生效
   useFilesChanged(() => { void load() })
 
+  // 收藏变更后重新拉取：其他标签页的 storage 事件与切回页面的跨设备补刷，
+  // 都通过收藏信标触发；本页自身操作走乐观更新 + skipLocal，不会重复请求
+  useFavoritesChanged(() => { void load() })
+
   // 已收藏对象的键集合：O(1) 判断 ♥ 是否激活
   const favoriteKeys = useMemo(() => {
     const set = new Set<string>()
@@ -109,6 +114,8 @@ export function FavoritesProvider({ children }: { children: ReactNode }) {
     setFavorites(update)
     try {
       await request()
+      // 本页已乐观更新：只写跨标签页信标，其他标签页与切回页面的设备随后重拉
+      notifyFavoritesChanged({ skipLocal: true })
     } catch (e) {
       setFavorites(previous)
       setActionError(errorMessage(e))

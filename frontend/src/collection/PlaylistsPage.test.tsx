@@ -274,4 +274,45 @@ describe('歌单详情页', () => {
     act(() => { notifyFilesChanged() })
     await waitFor(() => expect(urls).toHaveLength(2), { timeout: 2000 })
   })
+
+  it('TestCreateWritesBeaconWithoutLocalReload', async () => {
+    // 创建成功：写跨标签页信标供其他标签页/设备刷新；
+    // skipLocal 保证本页只保留「创建后立即 load」这一次请求
+    localStorage.clear()
+    let calls = 0
+    server.use(
+      http.post('*/api/playlists', () => HttpResponse.json(summary(7, '通勤'), { status: 201 })),
+      http.get('*/api/playlists', () => {
+        calls += 1
+        return HttpResponse.json({ playlists: [summary(7, '通勤')] })
+      }),
+    )
+    renderList()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '新建歌单' }))
+    await user.type(screen.getByLabelText('歌单名称'), '通勤')
+    await user.click(screen.getByRole('button', { name: '创建' }))
+    await screen.findByRole('link', { name: /通勤/ })
+
+    expect(localStorage.getItem('mos:playlists-changed-at')).not.toBeNull()
+    // 初始加载 1 次 + 创建后立即 load 1 次；skipLocal 不应产生第三次
+    expect(calls).toBe(2)
+  })
+
+  it('TestCrossTabStorageReloadsList', async () => {
+    // 其他标签页写入歌单信标：当前列表应自动重拉（模块内 300ms 合并窗口）
+    let calls = 0
+    server.use(http.get('*/api/playlists', () => {
+      calls += 1
+      return HttpResponse.json({ playlists: [summary(1, '通勤')] })
+    }))
+    renderList()
+    await screen.findByRole('link', { name: /通勤/ })
+    expect(calls).toBe(1)
+
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'mos:playlists-changed-at' }))
+    })
+    await waitFor(() => expect(calls).toBe(2), { timeout: 2000 })
+  })
 })

@@ -16,7 +16,7 @@ import type { PlaylistDetail, PlaylistSummary } from '../api/collection'
 import { FavoriteTrackButton } from './FavoriteButtons'
 import { AddToPlaylistButton } from './AddToPlaylist'
 import { playlistItemToTrack } from './queue'
-import { usePlaylistsChanged } from './events'
+import { notifyPlaylistsChanged, usePlaylistsChanged } from './events'
 import { useFilesChanged } from '../files/events'
 import { usePlayer } from '../player/PlayerContext'
 
@@ -84,6 +84,8 @@ export function PlaylistsPage() {
       setNewName('')
       setCreating(false)
       await load()
+      // 本页已就地刷新：只广播跨标签页信标，其他页面/设备随后刷新
+      notifyPlaylistsChanged({ skipLocal: true })
     } catch (err) {
       setError(errorMessage(err))
     } finally {
@@ -106,6 +108,8 @@ export function PlaylistsPage() {
       setEditingId(null)
       setEditingName('')
       await load()
+      // 本页已就地刷新：只广播跨标签页信标
+      notifyPlaylistsChanged({ skipLocal: true })
     } catch (err) {
       setError(errorMessage(err))
     } finally {
@@ -121,6 +125,8 @@ export function PlaylistsPage() {
       await deletePlaylist(pl.id)
       setConfirmingId(null)
       await load()
+      // 本页已就地刷新：只广播跨标签页信标
+      notifyPlaylistsChanged({ skipLocal: true })
     } catch (e) {
       setError(errorMessage(e))
     } finally {
@@ -347,6 +353,8 @@ export function PlaylistDetailPage() {
     setError('')
     try {
       setDetail(await removePlaylistItem(detail.id, itemId))
+      // 本页已用接口返回的最新详情更新：只广播跨标签页信标
+      notifyPlaylistsChanged({ skipLocal: true })
     } catch (e) {
       setError(errorMessage(e))
     } finally {
