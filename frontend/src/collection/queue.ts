@@ -14,6 +14,7 @@ export function playlistItemToTrack(item: PlaylistItem): Track {
       artist: item.artist,
       album: item.album,
       hasCover: false,
+      duration: 0, // 服务端快照不含时长，播放器以音频元数据为准
     },
   }
 }
@@ -28,6 +29,7 @@ export function favoriteToTrack(f: Favorite): Track {
       artist: f.artist,
       album: f.album,
       hasCover: false,
+      duration: 0, // 服务端快照不含时长，播放器以音频元数据为准
     },
   }
 }

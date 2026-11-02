@@ -25,12 +25,12 @@ const sampleLibrary: LibraryResult = {
         {
           path: 'a/1.mp3',
           name: '1.mp3',
-          media: { title: '第一首', artist: '歌手甲', album: '专辑A', hasCover: false },
+          media: { title: '第一首', artist: '歌手甲', album: '专辑A', hasCover: false, duration: 10 },
         },
         {
           path: 'a/2.mp3',
           name: '2.mp3',
-          media: { title: '第二首', artist: '歌手甲', album: '专辑A', hasCover: false },
+          media: { title: '第二首', artist: '歌手甲', album: '专辑A', hasCover: false, duration: 20 },
         },
       ],
     },
@@ -42,7 +42,7 @@ const sampleLibrary: LibraryResult = {
         {
           path: 'b/1.flac',
           name: '1.flac',
-          media: { title: '', artist: '歌手乙', album: '专辑B', hasCover: true },
+          media: { title: '', artist: '歌手乙', album: '专辑B', hasCover: true, duration: 5 },
         },
       ],
     },
@@ -114,8 +114,9 @@ describe('音乐库页', () => {
     expect(screen.getByText('第一首')).toBeInTheDocument()
     expect(screen.getByText('第二首')).toBeInTheDocument()
     expect(document.querySelectorAll('.library-track')).toHaveLength(2)
-    // 无时长元数据：两行统一显示占位符
-    expect(screen.getAllByText('--:--')).toHaveLength(2)
+    // 后端已提供时长：按 mm:ss 展示，未知时长才显示占位符
+    expect(screen.getByText('00:10')).toBeInTheDocument()
+    expect(screen.getByText('00:20')).toBeInTheDocument()
     // 「← 返回」清除选择，回到专辑网格
     await user.click(screen.getByRole('button', { name: '← 返回' }))
     expect(screen.queryByText('第一首')).not.toBeInTheDocument()
@@ -240,5 +241,80 @@ describe('音乐库页', () => {
     act(() => { notifyFilesChanged() })
     await waitFor(() => expect(urls).toHaveLength(2), { timeout: 2000 })
     expect(urls[1]).not.toContain('refresh=1')
+  })
+
+  it('TestSearchByTitleArtistAndAlbum', async () => {
+    useLibrary(sampleLibrary)
+    renderLibrary()
+    const user = userEvent.setup()
+    await screen.findByText('专辑A')
+    const input = screen.getByRole('searchbox', { name: '搜索音乐库' })
+
+    // 标题搜索：只保留命中曲目，视图切换隐藏，副标题说明歌手与专辑
+    await user.type(input, '第一首')
+    expect(screen.getByText('找到 1 首歌曲')).toBeInTheDocument()
+    expect(screen.getByText('第一首')).toBeInTheDocument()
+    expect(screen.queryByText('第二首')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '专辑' })).not.toBeInTheDocument()
+    expect(screen.getByText('歌手甲 · 专辑A')).toBeInTheDocument()
+
+    // 歌手搜索：命中该歌手全部曲目
+    await user.clear(input)
+    await user.type(input, '歌手甲')
+    expect(screen.getByText('找到 2 首歌曲')).toBeInTheDocument()
+    expect(screen.getByText('第一首')).toBeInTheDocument()
+    expect(screen.getByText('第二首')).toBeInTheDocument()
+
+    // 专辑搜索：命中该专辑全部曲目（无标题曲目回退文件名）
+    await user.clear(input)
+    await user.type(input, '专辑B')
+    expect(screen.getByText('找到 1 首歌曲')).toBeInTheDocument()
+    expect(screen.getByText('1.flac')).toBeInTheDocument()
+
+    // 清除后恢复专辑网格与视图切换
+    await user.click(screen.getByRole('button', { name: '清除搜索' }))
+    expect(screen.getByText('专辑A')).toBeInTheDocument()
+    expect(screen.getByText('专辑B')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '专辑' })).toBeInTheDocument()
+  })
+
+  it('TestSearchNoResult', async () => {
+    useLibrary(sampleLibrary)
+    renderLibrary()
+    const user = userEvent.setup()
+    await screen.findByText('专辑A')
+    await user.type(screen.getByRole('searchbox', { name: '搜索音乐库' }), '不存在的歌')
+    expect(screen.getByText('找到 0 首歌曲')).toBeInTheDocument()
+    expect(screen.getByText('没有匹配的歌曲')).toBeInTheDocument()
+    // 无结果时不展示「播放全部」
+    expect(screen.queryByRole('button', { name: '播放全部' })).not.toBeInTheDocument()
+  })
+
+  it('TestSearchPlayAll', async () => {
+    useLibrary(sampleLibrary)
+    renderLibrary(true)
+    const user = userEvent.setup()
+    await screen.findByText('专辑A')
+    await user.type(screen.getByRole('searchbox', { name: '搜索音乐库' }), '专辑A')
+    // 播放全部：队列即搜索结果，从第一首起播
+    await user.click(screen.getByRole('button', { name: '播放全部' }))
+    await waitFor(() => expect(latestPlayer!.queue).toHaveLength(2))
+    expect(latestPlayer!.queue.map((track) => track.path)).toEqual(['a/1.mp3', 'a/2.mp3'])
+    expect(latestPlayer!.current?.path).toBe('a/1.mp3')
+  })
+
+  it('TestClearSearchRestoresAlbumDetail', async () => {
+    useLibrary(sampleLibrary)
+    renderLibrary()
+    const user = userEvent.setup()
+    // 先进入专辑详情，再搜索，最后清空：应回到原来的专辑详情而非网格
+    await user.click(await screen.findByRole('button', { name: /专辑A/ }))
+    expect(screen.getByRole('heading', { name: '专辑A' })).toBeInTheDocument()
+    const input = screen.getByRole('searchbox', { name: '搜索音乐库' })
+    await user.type(input, '第二首')
+    expect(screen.getByText('找到 1 首歌曲')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '清除搜索' }))
+    expect(screen.getByRole('heading', { name: '专辑A' })).toBeInTheDocument()
+    expect(screen.getByText('第一首')).toBeInTheDocument()
   })
 })

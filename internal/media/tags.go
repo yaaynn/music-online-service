@@ -28,8 +28,13 @@ var audioExts = map[string]bool{
 	".wav":  true,
 }
 
+// tagCacheVersion 是标签缓存记录的版本号：
+// 新增时长字段后旧缓存（无 version 或版本不符）必须重新解析，避免继续返回 Duration=0。
+const tagCacheVersion = 1
+
 // cacheEntry 是一条标签缓存记录：内存 map 与磁盘 JSON 共用同一结构。
 type cacheEntry struct {
+	Version  int       `json:"version"`            // 缓存版本；与 tagCacheVersion 不符时视为未命中
 	Info     MediaInfo `json:"info"`               // 解析出的标签信息
 	ModTime  time.Time `json:"modTime"`            // 解析时源文件的修改时间（缓存失效依据）
 	CoverExt string    `json:"coverExt,omitempty"` // 封面扩展名（含点，如 ".jpg"）；空表示无封面
@@ -81,7 +86,7 @@ func (t *CachedTagger) Lookup(absPath string) *MediaInfo {
 	}
 
 	// 缓存未命中：实时解析（dhowden/tag 支持 ID3v1/v2、MP4、FLAC、OGG/Vorbis）
-	e := cacheEntry{ModTime: fi.ModTime()}
+	e := cacheEntry{Version: tagCacheVersion, ModTime: fi.ModTime()}
 	if md, err := t.parse(absPath); err == nil {
 		e.Info = MediaInfo{
 			Title:  md.Title(),
@@ -96,6 +101,9 @@ func (t *CachedTagger) Lookup(absPath string) *MediaInfo {
 			}
 		}
 	}
+	// 时长与标签解析独立：即使标签缺失或解析失败，也尽量从文件头读出时长；
+	// 不支持的格式（如 OGG）返回 0，前端按未知时长展示
+	e.Info.Duration = readDuration(absPath)
 	// 解析失败（ErrNoTagsFound/格式不识别）按"音频无标签"处理：保留零值 Info 一并缓存
 	t.store(absPath, e)
 	info := e.Info
@@ -138,7 +146,7 @@ func (t *CachedTagger) getCached(absPath string, modTime time.Time) (cacheEntry,
 	t.mu.RLock()
 	e, ok := t.mem[absPath]
 	t.mu.RUnlock()
-	if ok && e.ModTime.Equal(modTime) {
+	if ok && e.Version == tagCacheVersion && e.ModTime.Equal(modTime) {
 		return e, true
 	}
 
@@ -148,8 +156,8 @@ func (t *CachedTagger) getCached(absPath string, modTime time.Time) (cacheEntry,
 		return cacheEntry{}, false
 	}
 	var de cacheEntry
-	if json.Unmarshal(b, &de) != nil || !de.ModTime.Equal(modTime) {
-		// 文件损坏或 mtime 已变：一律视为未命中，交由上层重新解析覆盖
+	if json.Unmarshal(b, &de) != nil || de.Version != tagCacheVersion || !de.ModTime.Equal(modTime) {
+		// 文件损坏、缓存版本过旧或 mtime 已变：一律视为未命中，交由上层重新解析覆盖
 		return cacheEntry{}, false
 	}
 	// 回填内存缓存，后续访问走 RLock 快路径

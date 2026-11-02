@@ -5,8 +5,9 @@ package media
 // MediaInfo 描述一个音频文件的媒体标签信息，
 // 用于目录浏览响应条目的 media 字段（字段名已由 API 契约锁定）。
 type MediaInfo struct {
-	Title    string `json:"title"`    // 标题
-	Artist   string `json:"artist"`   // 艺术家
-	Album    string `json:"album"`    // 专辑
-	HasCover bool   `json:"hasCover"` // 是否内嵌封面图
+	Title    string  `json:"title"`    // 标题
+	Artist   string  `json:"artist"`   // 艺术家
+	Album    string  `json:"album"`    // 专辑
+	HasCover bool    `json:"hasCover"` // 是否内嵌封面图
+	Duration float64 `json:"duration"` // 时长（秒）；0 表示未知或格式暂不支持
 }

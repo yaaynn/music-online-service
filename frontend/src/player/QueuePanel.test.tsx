@@ -10,7 +10,7 @@ import { QueuePanel } from './QueuePanel'
 
 // 构造标签信息（专辑/封面缺省为零值）
 function mediaOf(title: string, artist: string): MediaInfo {
-  return { title, artist, album: '', hasCover: false }
+  return { title, artist, album: '', hasCover: false, duration: 0 }
 }
 
 // 三首测试曲目：覆盖切歌、当前曲移除与队列收缩等场景

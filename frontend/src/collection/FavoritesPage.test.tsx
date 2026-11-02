@@ -114,7 +114,7 @@ describe('收藏页', () => {
           path: 'a/1.mp3',
           name: '1.mp3',
           // 单曲标签为空，歌手/专辑只能从专辑分组补齐（与真实无标签文件一致）
-          media: { title: '第一首', artist: '', album: '', hasCover: false },
+          media: { title: '第一首', artist: '', album: '', hasCover: false, duration: 0 },
         }],
       }],
       artists: [{ artist: '歌手甲', trackCount: 1 }],

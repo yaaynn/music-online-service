@@ -13,6 +13,7 @@ import { AddToPlaylistButton } from '../collection/AddToPlaylist'
 import { FavoriteAlbumButton, FavoriteArtistButton, FavoriteTrackButton } from '../collection/FavoriteButtons'
 import { useFilesChanged } from '../files/events'
 import { usePlayer } from '../player/PlayerContext'
+import { formatTime } from '../player/formatTime'
 import type { Track } from '../player/PlayerContext'
 
 // 内容视图：专辑网格 / 歌手列表
@@ -27,14 +28,17 @@ interface AlbumKey {
 
 // 封面组件已提取到 components/CoverArt，音乐库、收藏页与歌单页共用同一实现
 
-// 曲目列表：专辑详情与歌手详情共用；点击某一行以传入的整组曲目为队列、从该行下标起播。
+// 曲目列表：专辑详情、歌手详情与搜索结果共用；点击某一行以传入的整组曲目为队列、从该行下标起播。
 // 每行右侧提供收藏与「添加到歌单」动作，动作按钮与主播放按钮同级，避免按钮嵌套。
+// showMeta 为 true 时在曲名下追加「歌手 · 专辑」，供搜索结果说明命中原因。
 function TrackList({
   tracks,
   onPlay,
+  showMeta = false,
 }: {
   tracks: LibraryTrack[]
   onPlay: (index: number) => void
+  showMeta?: boolean
 }) {
   return (
     <div className="library-track-list">
@@ -48,10 +52,19 @@ function TrackList({
           >
             {/* 序号从 1 开始 */}
             <span className="library-track-index">{index + 1}</span>
-            {/* 优先展示标签标题，缺失时回退文件名 */}
-            <span className="library-track-name">{track.media.title || track.name}</span>
-            {/* 后端未提供时长元数据，统一显示占位符 */}
-            <span className="library-track-duration">--:--</span>
+            {/* 曲名与可选副标题；曲名优先展示标签标题，缺失时回退文件名 */}
+            <span className="library-track-text">
+              <span className="library-track-name">{track.media.title || track.name}</span>
+              {showMeta && (
+                <span className="library-track-meta">
+                  {track.media.artist || '未知歌手'} · {track.media.album || '未知专辑'}
+                </span>
+              )}
+            </span>
+            {/* 时长来自后端标签缓存；未知或格式不支持时显示占位符 */}
+            <span className="library-track-duration">
+              {track.media.duration > 0 ? formatTime(track.media.duration) : '--:--'}
+            </span>
           </button>
           {/* 收藏歌曲 */}
           <FavoriteTrackButton
@@ -88,6 +101,8 @@ export function LibraryPage() {
   const [selectedAlbumKey, setSelectedAlbumKey] = useState<AlbumKey | null>(null)
   // 歌手详情选中项（null 表示停留在歌手列表）
   const [selectedArtist, setSelectedArtist] = useState<string | null>(null)
+  // 搜索关键词：非空时切换为搜索结果视图；清空后回到原来的专辑/歌手视图与详情选择
+  const [query, setQuery] = useState('')
   // 请求序号：只接受最新一次请求的结果，避免刷新与首次加载的响应乱序覆盖
   const requestIdRef = useRef(0)
 
@@ -160,6 +175,33 @@ export function LibraryPage() {
       .flatMap((album) => album.tracks)
   }, [data, selectedArtist])
 
+  // 搜索关键词（去空白、小写）：本地过滤，避免为搜索新增后端接口；
+  // 音乐库接口已一次返回全量曲目，前端过滤对 20000 首上限足够
+  const normalizedQuery = query.trim().toLowerCase()
+
+  // 搜索结果：匹配标题/文件名/歌手/专辑，按 path 去重后按专辑名、文件名排序；
+  // 排序保证结果顺序稳定，不随接口返回顺序变化
+  const searchResults = useMemo<LibraryTrack[]>(() => {
+    if (normalizedQuery === '' || data === null) return []
+    const seen = new Set<string>()
+    const hits: LibraryTrack[] = []
+    for (const album of data.albums) {
+      for (const track of album.tracks) {
+        if (seen.has(track.path)) continue
+        const fields = [track.media.title, track.name, track.media.artist, track.media.album]
+        if (!fields.some((field) => field.toLowerCase().includes(normalizedQuery))) continue
+        seen.add(track.path)
+        hits.push(track)
+      }
+    }
+    return hits.sort((a, b) => {
+      const albumA = a.media.album || '未知专辑'
+      const albumB = b.media.album || '未知专辑'
+      if (albumA !== albumB) return albumA < albumB ? -1 : 1
+      return a.name < b.name ? -1 : a.name > b.name ? 1 : 0
+    })
+  }, [data, normalizedQuery])
+
   // 把一组音乐库曲目转为播放队列并从指定下标起播
   const playTracks = (tracks: LibraryTrack[], start: number) => {
     const queue: Track[] = tracks.map((track) => ({
@@ -168,6 +210,11 @@ export function LibraryPage() {
       media: track.media,
     }))
     play(queue, start)
+  }
+
+  // 播放全部搜索结果：队列即当前结果集，从第一首起播
+  const playSearchResults = () => {
+    if (searchResults.length > 0) playTracks(searchResults, 0)
   }
 
   // 切换视图时清空详情选择，保证切换后落在对应列表/网格
@@ -190,6 +237,27 @@ export function LibraryPage() {
             <span className="library-stats">
               {data.albums.length} 张专辑 · {data.trackCount} 首歌曲
             </span>
+          )}
+          {/* 搜索框：输入即本地过滤，不额外请求；数据未就绪时禁用 */}
+          <input
+            type="search"
+            className="library-search-input"
+            aria-label="搜索音乐库"
+            placeholder="搜索标题、歌手或专辑"
+            value={query}
+            onChange={(e) => { setQuery(e.target.value) }}
+            disabled={data === null}
+          />
+          {/* 清除入口：仅在有关键词时出现，清空后恢复原视图 */}
+          {query !== '' && (
+            <button
+              type="button"
+              className="btn-toolbar library-search-clear"
+              aria-label="清除搜索"
+              onClick={() => { setQuery('') }}
+            >
+              清除
+            </button>
           )}
           <button
             type="button"
@@ -217,27 +285,54 @@ export function LibraryPage() {
           </div>
         ) : (
           <>
-            {/* 视图切换：aria-pressed 标识当前项 */}
-            <div className="library-views">
-              <button
-                type="button"
-                className="library-tab"
-                aria-pressed={view === 'albums'}
-                onClick={() => { switchView('albums') }}
-              >
-                专辑
-              </button>
-              <button
-                type="button"
-                className="library-tab"
-                aria-pressed={view === 'artists'}
-                onClick={() => { switchView('artists') }}
-              >
-                歌手
-              </button>
-            </div>
+            {/* 视图切换：搜索期间隐藏，避免与结果视图混淆；aria-pressed 标识当前项 */}
+            {normalizedQuery === '' && (
+              <div className="library-views">
+                <button
+                  type="button"
+                  className="library-tab"
+                  aria-pressed={view === 'albums'}
+                  onClick={() => { switchView('albums') }}
+                >
+                  专辑
+                </button>
+                <button
+                  type="button"
+                  className="library-tab"
+                  aria-pressed={view === 'artists'}
+                  onClick={() => { switchView('artists') }}
+                >
+                  歌手
+                </button>
+              </div>
+            )}
 
-            {view === 'albums' ? (
+            {normalizedQuery !== '' ? (
+              /* 搜索结果视图：平铺命中曲目，显示副标题说明命中原因与结果数量 */
+              <div className="library-search-results">
+                <div className="library-search-summary">
+                  <span>找到 {searchResults.length} 首歌曲</span>
+                  {searchResults.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      onClick={playSearchResults}
+                    >
+                      播放全部
+                    </button>
+                  )}
+                </div>
+                {searchResults.length === 0 ? (
+                  <p className="library-search-empty">没有匹配的歌曲</p>
+                ) : (
+                  <TrackList
+                    tracks={searchResults}
+                    onPlay={(index) => { playTracks(searchResults, index) }}
+                    showMeta
+                  />
+                )}
+              </div>
+            ) : view === 'albums' ? (
               selectedAlbum !== null ? (
                 /* 专辑详情：返回、封面/信息/播放全部、曲目列表 */
                 <div className="library-detail">

@@ -15,7 +15,7 @@ import { QueuePanel } from './QueuePanel'
 
 // 构造标签信息（用于验证标题/歌手/专辑字段的展示）
 function mediaOf(title: string, artist: string, album: string): MediaInfo {
-  return { title, artist, album, hasCover: false }
+  return { title, artist, album, hasCover: false, duration: 0 }
 }
 
 // 两首测试曲目：顺序模式下用于验证「下一首 / 上一首」的标题切换

@@ -14,7 +14,7 @@ import { server } from '../test/msw-handlers'
 
 // 构造媒体标签：专辑与封面用固定缺省值，聚焦标题/歌手断言
 function mediaOf(title: string, artist: string): MediaInfo {
-  return { title, artist, album: '专辑A', hasCover: false }
+  return { title, artist, album: '专辑A', hasCover: false, duration: 0 }
 }
 
 // 测试曲目：对象同一性由 PlayerContext 保持

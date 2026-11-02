@@ -1202,6 +1202,46 @@ a.entry-name:hover {
   font-size: 13px;
 }
 
+/* 音乐库搜索框：与统计/刷新同排；固定宽度但允许窄屏收缩 */
+.library-search-input {
+  width: 220px;
+  max-width: 40vw;
+  padding: 6px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: inherit;
+  font-size: 13px;
+}
+
+/* 聚焦时用主色描边提示输入态，不改变布局尺寸 */
+.library-search-input:focus {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -1px;
+}
+
+/* 搜索结果区：摘要与曲目列表纵向排列 */
+.library-search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* 结果摘要：命中数量与「播放全部」两端对齐 */
+.library-search-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+
+/* 无匹配结果提示 */
+.library-search-empty {
+  color: var(--color-text-muted);
+}
+
 /* 加载与错误提示 */
 .library-loading {
   color: var(--color-text-muted);
@@ -1420,13 +1460,28 @@ a.entry-name:hover {
   font-variant-numeric: tabular-nums;
 }
 
-/* 曲名：占满剩余空间，超长省略 */
-.library-track-name {
+/* 曲名文本容器：占满剩余空间，供曲名与可选副标题纵向排列 */
+.library-track-text {
   flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* 曲名与副标题：各自单行省略，避免长标题挤压右侧时长 */
+.library-track-name,
+.library-track-meta {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 搜索结果副标题：弱化色，说明歌手与专辑 */
+.library-track-meta {
+  color: var(--color-text-muted);
+  font-size: 12px;
 }
 
 /* 歌手列表：纵向排列的卡片列表 */

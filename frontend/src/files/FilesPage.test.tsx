@@ -74,7 +74,7 @@ describe('目录浏览页', () => {
             isDir: false,
             size: 1024,
             modTime: '2026-01-01T00:00:00Z',
-            media: { title: '标题X', artist: '歌手Y', album: '专辑Z', hasCover: false },
+            media: { title: '标题X', artist: '歌手Y', album: '专辑Z', hasCover: false, duration: 0 },
           },
         ])),
     )
@@ -132,7 +132,7 @@ describe('目录浏览页', () => {
             isDir: false,
             size: 2048,
             modTime: '2026-01-01T00:00:00Z',
-            media: { title: '', artist: '', album: '', hasCover: false },
+            media: { title: '', artist: '', album: '', hasCover: false, duration: 0 },
           },
           {
             // 前导点文件名（如 .hidden 类隐藏文件）：同样应原样渲染
@@ -140,7 +140,7 @@ describe('目录浏览页', () => {
             isDir: false,
             size: 2048,
             modTime: '2026-01-01T00:00:00Z',
-            media: { title: '', artist: '', album: '', hasCover: false },
+            media: { title: '', artist: '', album: '', hasCover: false, duration: 0 },
           },
         ])),
     )
@@ -224,7 +224,7 @@ describe('目录浏览页 · 播放接入', () => {
       http.get('*/api/files', () =>
         HttpResponse.json([
           { name: 'a.mp3', isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z',
-            media: { title: 'A', artist: '', album: '', hasCover: false } },
+            media: { title: 'A', artist: '', album: '', hasCover: false, duration: 0 } },
           { name: 'note.txt', isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z', media: null },
           { name: 'b.flac', isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z', media: null },
         ])),
@@ -315,7 +315,7 @@ describe('目录浏览页 · 播放接入', () => {
       http.get('*/api/files', () =>
         HttpResponse.json([
           { name: 'a.mp3', isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z',
-            media: { title: 'A', artist: '', album: '', hasCover: false } },
+            media: { title: 'A', artist: '', album: '', hasCover: false, duration: 0 } },
           { name: 'b.mp4', isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z', media: null },
         ])),
     )

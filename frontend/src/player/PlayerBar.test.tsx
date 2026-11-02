@@ -11,7 +11,7 @@ import type { Track } from './PlayerContext'
 
 // 构造标签信息（专辑/封面缺省为零值）
 function mediaOf(title: string, artist: string): MediaInfo {
-  return { title, artist, album: '', hasCover: false }
+  return { title, artist, album: '', hasCover: false, duration: 0 }
 }
 
 // 测试曲目：带完整标题与歌手标签

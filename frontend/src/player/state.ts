@@ -34,15 +34,30 @@ export function emptyPlayerState(): PersistedState {
   return { queue: [], index: -1, mode: 'ordered', position: 0, revision: 0 }
 }
 
-// 校验标签对象形状：不合法时降级为 null，不影响队列项本身的恢复
-// （持久化格式只强制要求 path/name 为字符串，media 属于可选附加信息）
-function isMediaInfo(value: unknown): value is MediaInfo {
-  if (typeof value !== 'object' || value === null) return false
+// 校验并规范化标签对象：不合法时返回 null，不影响队列项本身的恢复。
+// 持久化格式只强制要求 path/name 为字符串；media 中的 duration 为后加字段，
+// 旧本地快照可能缺失，统一补 0（表示未知），保证返回对象始终满足 MediaInfo 类型。
+function parseMediaInfo(value: unknown): MediaInfo | null {
+  if (typeof value !== 'object' || value === null) return null
   const media = value as Record<string, unknown>
-  return typeof media.title === 'string'
-    && typeof media.artist === 'string'
-    && typeof media.album === 'string'
-    && typeof media.hasCover === 'boolean'
+  if (
+    typeof media.title !== 'string'
+    || typeof media.artist !== 'string'
+    || typeof media.album !== 'string'
+    || typeof media.hasCover !== 'boolean'
+  ) {
+    return null
+  }
+  const duration = typeof media.duration === 'number' && Number.isFinite(media.duration) && media.duration > 0
+    ? media.duration
+    : 0
+  return {
+    title: media.title,
+    artist: media.artist,
+    album: media.album,
+    hasCover: media.hasCover,
+    duration,
+  }
 }
 
 // 解析并校验一份播放快照（本地 JSON 或服务端响应）；
@@ -77,7 +92,7 @@ export function parsePlayerState(value: unknown): PersistedState | null {
     tracks.push({
       path: track.path,
       name: track.name,
-      media: isMediaInfo(track.media) ? track.media : null,
+      media: parseMediaInfo(track.media),
     })
   }
 

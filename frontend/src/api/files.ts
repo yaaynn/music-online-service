@@ -8,6 +8,7 @@ export interface MediaInfo {
   artist: string     // 艺术家
   album: string      // 专辑
   hasCover: boolean  // 是否内嵌封面图
+  duration: number   // 时长（秒）；0 表示未知或格式暂不支持
 }
 
 // 目录条目：name 为当前目录下的名称；size 单位字节；modTime 为 RFC3339 时间；

@@ -16,7 +16,7 @@ import { server } from '../test/msw-handlers'
 
 // 构造标签信息（专辑/封面缺省为零值）
 function mediaOf(title: string, artist: string): MediaInfo {
-  return { title, artist, album: '', hasCover: false }
+  return { title, artist, album: '', hasCover: false, duration: 0 }
 }
 
 // 两首测试曲目（对象同一性在断言中使用，保持模块级常量）
