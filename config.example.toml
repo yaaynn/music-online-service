@@ -19,5 +19,8 @@ access_ttl_hours = 720
 # 刷新令牌有效期（小时）：默认 60 天；每次刷新会同时轮换并续期两个令牌
 refresh_ttl_hours = 1440
 
+# 上传会话空闲有效期（小时）：超过该时长没有写入分片的上传会被清理，默认 24
+upload_ttl_hours = 24
+
 # JWT 签名密钥（留空则首次启动自动生成，密钥会写入数据库同目录下的 jwt_secret 文件）
 jwt_secret = ""

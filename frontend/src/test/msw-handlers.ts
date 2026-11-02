@@ -52,6 +52,11 @@ export const server = setupServer(
   // 完成上传：默认返回落位路径
   http.post('*/api/upload/complete', () =>
     HttpResponse.json({ path: 'upload-finished.bin' })),
+  // 上传会话状态：默认无会话（404），续传用例自行覆盖
+  http.get('*/api/upload/status', () =>
+    HttpResponse.json({ error: '上传任务不存在' }, { status: 404 })),
+  // 取消上传：默认成功
+  http.post('*/api/upload/cancel', () => HttpResponse.json({ ok: true })),
 
   // ===== 媒体 =====
   // 音频流：默认返回一段音频字节（生产环境支持 Range）

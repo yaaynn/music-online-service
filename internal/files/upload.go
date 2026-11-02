@@ -15,14 +15,24 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // errMissingChunk 表示 complete 时分片不齐的哨兵：
 // handler 据此映射 400，并把包裹出的中文消息（含缺失块号）原样透传给客户端。
 var errMissingChunk = errors.New("缺少分片")
+
+// errChunkIndexOutOfRange 表示写入的分片序号不在 0..totalChunks-1 内：
+// handler 据此映射 400，避免越界序号在缓存目录中无限堆积分片文件。
+var errChunkIndexOutOfRange = errors.New("分片序号超出范围")
+
+// defaultUploadTTL 是上传会话的默认空闲有效期：
+// 超过该时长没有任何分片写入的会话会在启动清理与定时清理中被删除。
+const defaultUploadTTL = 24 * time.Hour
 
 // uploadMeta 是 init 阶段写入 <dir>/<id>/meta.json 的请求快照，
 // 供 complete 读回 path/filename/totalChunks（缺省回退与齐全校验的依据）。
@@ -42,7 +52,20 @@ type UploadManager struct {
 	mu      sync.Mutex
 	root    string
 	dir     string
-	changed func() // 可选的"文件内容已变化"通知（用于让音乐库缓存失效），nil 时忽略
+	ttl     time.Duration // 会话空闲有效期（最近活动时间超过该时长即清理）
+	changed func()        // 可选的"文件内容已变化"通知（用于让音乐库缓存失效），nil 时忽略
+}
+
+// uploadStatus 是 status 端点返回的会话快照：
+// receivedChunks 为已完整落盘的分片下标（升序），receivedBytes 为这些分片的字节总数，
+// 前端据此跳过已传分片并从对应进度继续上传。
+type uploadStatus struct {
+	UploadID       string `json:"uploadId"`
+	Path           string `json:"path"`
+	Filename       string `json:"filename"`
+	TotalChunks    int    `json:"totalChunks"`
+	ReceivedChunks []int  `json:"receivedChunks"`
+	ReceivedBytes  int64  `json:"receivedBytes"`
 }
 
 // SetChangeNotifier 注入"文件内容已变化"通知（如让音乐库缓存立即失效）。
@@ -65,7 +88,196 @@ func (m *UploadManager) notifyChanged() {
 // （分片存放于 <cacheDir>/uploads 下）。两者均可为相对路径，
 // 内部经 Resolve/filepath 统一处理。
 func NewUploadManager(root, cacheDir string) *UploadManager {
-	return &UploadManager{root: root, dir: filepath.Join(cacheDir, "uploads")}
+	return &UploadManager{
+		root: root,
+		dir:  filepath.Join(cacheDir, "uploads"),
+		ttl:  defaultUploadTTL,
+	}
+}
+
+// SetTTL 设置会话空闲有效期。只应在装配期（StartCleanupLoop 启动前）调用；
+// 非正值回退为默认 24 小时，避免配置错误导致上传一启动就被清理。
+func (m *UploadManager) SetTTL(d time.Duration) {
+	if d <= 0 {
+		d = defaultUploadTTL
+	}
+	m.ttl = d
+}
+
+// Status 返回指定上传会话的快照：目标目录/文件名、分片总数、已收分片与字节数。
+// id 形态非法或任务不存在时包裹 fs.ErrNotExist（handler 映射 404）；
+// 读取与分片写入共用互斥锁，保证返回的已收分片都是完整写入的。
+func (m *UploadManager) Status(id string) (uploadStatus, error) {
+	// 形态校验 fail-closed：与 WriteChunk/Complete 同一口径
+	if !isUploadID(id) {
+		return uploadStatus{}, fmt.Errorf("上传任务 %q 不存在: %w", id, fs.ErrNotExist)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	upDir := filepath.Join(m.dir, id)
+	meta, err := readUploadMeta(upDir)
+	if err != nil {
+		return uploadStatus{}, err
+	}
+
+	// ReceivedChunks 初始化为空切片而非 nil：JSON 序列化为 [] 而不是 null
+	status := uploadStatus{
+		UploadID:       id,
+		Path:           meta.Path,
+		Filename:       meta.Filename,
+		TotalChunks:    meta.TotalChunks,
+		ReceivedChunks: make([]int, 0, meta.TotalChunks),
+	}
+	entries, err := os.ReadDir(upDir)
+	if err != nil {
+		return uploadStatus{}, fmt.Errorf("读取上传任务 %q: %w", id, err)
+	}
+	for _, entry := range entries {
+		// 只统计本管理器写入的 <index>.part；目录、meta.json 等一律忽略
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".part") {
+			continue
+		}
+		index, err := strconv.Atoi(strings.TrimSuffix(name, ".part"))
+		if err != nil || index < 0 || index >= meta.TotalChunks {
+			// 越界/非数字文件不属于本任务的分片（正常写入路径不会产生），忽略
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			// 单项信息读取失败不阻断整体状态；该块按未传处理，前端会重传（幂等覆盖）
+			continue
+		}
+		status.ReceivedChunks = append(status.ReceivedChunks, index)
+		status.ReceivedBytes += info.Size()
+	}
+	// ReadDir 按文件名字典序返回（"10.part" 会排在 "2.part" 前），这里按数值升序修正
+	sort.Ints(status.ReceivedChunks)
+	return status, nil
+}
+
+// Cancel 取消指定上传任务：删除 <dir>/<id>/ 下的全部分片与 meta。
+// id 形态非法或任务不存在时包裹 fs.ErrNotExist（handler 映射 404）。
+// 与 WriteChunk/Complete 共用互斥锁：取消会等待进行中的分片写入结束，
+// 取消完成后仍在途的写入会因任务目录不存在而收到 404。
+func (m *UploadManager) Cancel(id string) error {
+	if !isUploadID(id) {
+		return fmt.Errorf("上传任务 %q 不存在: %w", id, fs.ErrNotExist)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	upDir := filepath.Join(m.dir, id)
+	if _, err := os.Stat(upDir); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("上传任务 %q 不存在: %w", id, fs.ErrNotExist)
+		}
+		return fmt.Errorf("检查上传任务 %q: %w", id, err)
+	}
+	if err := os.RemoveAll(upDir); err != nil {
+		return fmt.Errorf("取消上传任务 %q: %w", id, err)
+	}
+	return nil
+}
+
+// CleanupStale 删除空闲超过 TTL 的上传任务，返回删除数量。
+// 活动时间取任务目录、meta.json 与各 *.part 的最新修改时间：
+// 只要还有分片在写入，任务就不会被判为过期，避免误删仍在传输的大文件。
+// 仅处理名字为合法 uploadId 的目录；缓存目录中的其他内容一律不碰。
+func (m *UploadManager) CleanupStale(now time.Time) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	entries, err := os.ReadDir(m.dir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			// uploads 目录尚未创建（从未发生过上传）属正常情况
+			return 0, nil
+		}
+		return 0, fmt.Errorf("读取上传缓存目录: %w", err)
+	}
+
+	removed := 0
+	var lastErr error
+	for _, entry := range entries {
+		if !entry.IsDir() || !isUploadID(entry.Name()) {
+			continue
+		}
+		upDir := filepath.Join(m.dir, entry.Name())
+		lastActive := uploadLastActive(upDir)
+		// 无法读取任何时间信息时保守保留，避免因权限等临时错误误删用户数据
+		if lastActive.IsZero() || now.Sub(lastActive) <= m.ttl {
+			continue
+		}
+		if err := os.RemoveAll(upDir); err != nil {
+			// 单个任务清理失败不阻断其余任务，返回最后一个错误供调用方告警
+			lastErr = fmt.Errorf("清理过期上传任务 %q: %w", entry.Name(), err)
+			continue
+		}
+		removed++
+	}
+	return removed, lastErr
+}
+
+// StartCleanupLoop 启动后台清理循环：每隔 interval 调用一次 CleanupStale。
+// 循环随进程退出而结束（本服务没有优雅停机需求），调用方可重复调用前自行保证只启动一次。
+func (m *UploadManager) StartCleanupLoop(interval time.Duration) {
+	// 非正间隔回退为 1 小时，避免 time.NewTicker panic
+	if interval <= 0 {
+		interval = time.Hour
+	}
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for range ticker.C {
+			if _, err := m.CleanupStale(time.Now()); err != nil {
+				// 后台清理失败只告警，不影响正在进行的上传与服务可用性
+				fmt.Fprintf(os.Stderr, "清理过期上传任务失败: %v\n", err)
+			}
+		}
+	}()
+}
+
+// readUploadMeta 读回任务目录中的 meta.json：
+// 文件缺失一律按"任务不存在"处理（包裹 fs.ErrNotExist，handler 映射 404）。
+func readUploadMeta(upDir string) (uploadMeta, error) {
+	raw, err := os.ReadFile(filepath.Join(upDir, "meta.json"))
+	if err != nil {
+		return uploadMeta{}, fmt.Errorf("上传任务不存在: %w", fs.ErrNotExist)
+	}
+	var meta uploadMeta
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		// meta 由本管理器写入，损坏只可能是人为篡改或磁盘故障，按内部错误处理
+		return uploadMeta{}, fmt.Errorf("解析上传元信息: %w", err)
+	}
+	return meta, nil
+}
+
+// uploadLastActive 返回任务目录中最近一次活动的时间：
+// 取目录本身、meta.json 与所有分片文件 mtime 的最大值；全部读取失败时返回零值。
+func uploadLastActive(upDir string) time.Time {
+	var latest time.Time
+	if info, err := os.Stat(upDir); err == nil {
+		latest = info.ModTime()
+	}
+	entries, err := os.ReadDir(upDir)
+	if err != nil {
+		return latest
+	}
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		if info.ModTime().After(latest) {
+			latest = info.ModTime()
+		}
+	}
+	return latest
 }
 
 // Init 创建一个上传任务，返回 uploadId：
@@ -126,6 +338,7 @@ func (m *UploadManager) Init(path, filename string, totalChunks int) (string, er
 // 数据经 io.Copy 流式落盘：不限制单片大小、不整体载入内存。
 //   - id 非法（非本管理器签发的 32 位小写 hex）或任务目录不存在 →
 //     包裹 fs.ErrNotExist，handler 映射 404；
+//   - index 不在 0..totalChunks-1 内 → 包裹 errChunkIndexOutOfRange，handler 映射 400；
 //   - 同一管理器的写与合并经互斥锁串行，保证 complete 读到的分片都是完整写入的。
 func (m *UploadManager) WriteChunk(id string, index int, r io.Reader) error {
 	// 形态校验 fail-closed：拒绝 "../x" 等穿越形态借 id 拼出缓存目录之外的路径；
@@ -137,21 +350,39 @@ func (m *UploadManager) WriteChunk(id string, index int, r io.Reader) error {
 	defer m.mu.Unlock()
 
 	upDir := filepath.Join(m.dir, id)
-	if _, err := os.Stat(upDir); err != nil {
-		// 目录缺失即任务不存在（init 未发生，或已被 complete 清理）
-		return fmt.Errorf("上传任务 %q 不存在: %w", id, fs.ErrNotExist)
-	}
-	// 分片名只由整数 index 构成，无路径成分，无穿越风险；
-	// 重复写同一 index 时 Create 会截断重写，天然支持补传覆盖
-	f, err := os.Create(filepath.Join(upDir, strconv.Itoa(index)+".part"))
+	// 读回 init 快照：目录或 meta 缺失即任务不存在（init 未发生，或已被取消/清理）
+	meta, err := readUploadMeta(upDir)
 	if err != nil {
+		return err
+	}
+	// 序号必须落在 init 约定的范围内：越界分片既不会被 complete 使用，
+	// 又会无限占用缓存盘，因此在写入前 fail-closed 拒绝
+	if index < 0 || index >= meta.TotalChunks {
+		return fmt.Errorf("分片序号 %d 超出 0..%d: %w", index, meta.TotalChunks-1, errChunkIndexOutOfRange)
+	}
+	// 先写入同目录临时文件，完整写完后再原子 rename 为 <index>.part：
+	// 客户端断网/进程崩溃留下的半截分片不会以 .part 形态出现，
+	// 避免 status 把未写完的块误报为已收、续传时跳过它导致最终文件被截断。
+	// 临时名不以 .part 结尾，Status/Complete 只认 <index>.part，不会误读。
+	f, err := os.CreateTemp(upDir, strconv.Itoa(index)+".part.tmp")
+	if err != nil {
+		return fmt.Errorf("创建分片临时文件: %w", err)
+	}
+	tmp := f.Name()
+	if _, err := io.Copy(f, r); err != nil {
+		f.Close()
+		os.Remove(tmp)
 		return fmt.Errorf("写入分片 %d: %w", index, err)
 	}
-	// f 是 os.Create 打开的写句柄（供 io.Copy 写入分片数据）：
-	// 本地常规文件的 Close 失败极罕见且此时数据语义已不可补救，此处有意忽略关闭错误
-	defer f.Close()
-	if _, err := io.Copy(f, r); err != nil {
-		return fmt.Errorf("写入分片 %d: %w", index, err)
+	// 关闭失败可能意味着数据未完整落盘，此时绝不能 rename 成正式分片
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("落盘分片 %d: %w", index, err)
+	}
+	// 同目录 rename 是原子的；重复写同一 index 会覆盖旧分片，天然支持补传重试
+	if err := os.Rename(tmp, filepath.Join(upDir, strconv.Itoa(index)+".part")); err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("落位分片 %d: %w", index, err)
 	}
 	return nil
 }
@@ -176,14 +407,9 @@ func (m *UploadManager) Complete(id, path, filename string) (string, error) {
 
 	upDir := filepath.Join(m.dir, id)
 	// 读回 init 快照：文件缺失即任务不存在 → 404
-	raw, err := os.ReadFile(filepath.Join(upDir, "meta.json"))
+	meta, err := readUploadMeta(upDir)
 	if err != nil {
-		return "", fmt.Errorf("上传任务 %q 不存在: %w", id, fs.ErrNotExist)
-	}
-	var meta uploadMeta
-	if err := json.Unmarshal(raw, &meta); err != nil {
-		// meta 由本管理器写入，损坏只可能是人为篡改或磁盘故障，按内部错误处理
-		return "", fmt.Errorf("解析上传元信息: %w", err)
+		return "", err
 	}
 
 	// 覆盖语义：complete 请求里为空串的字段回退 init 值

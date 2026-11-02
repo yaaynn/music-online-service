@@ -41,6 +41,10 @@ type (
 		Path     string `json:"path"`
 		Filename string `json:"filename"`
 	}
+	// 取消上传端点的请求体结构：{uploadId}
+	uploadCancelRequest struct {
+		UploadID string `json:"uploadId"`
+	}
 )
 
 // NewHandler 创建文件路由处理器，注册（带 /api 前缀）：
@@ -56,11 +60,13 @@ type (
 //   - POST /api/upload/init    分片上传建任务：200 {uploadId}；path 命中回收站 403；
 //     路径/文件名非法 400；uploads 未装配 500
 //   - POST /api/upload/chunk   写分片（body 原始字节，流式落盘不限大小）：200；
-//     未知任务 404；分片序号非法 400
+//     未知任务 404；分片序号越界/非法 400
 //   - POST /api/upload/complete 合并落位：200 {path}；缺块 400（消息含缺失块号）；
 //     目标已存在 409（保留分片，可改 filename/path 重发）；未知任务 404；回收站 403
+//   - GET  /api/upload/status  查询会话已收分片：200（字段见 uploadStatus）；未知任务 404
+//   - POST /api/upload/cancel  取消并删除会话分片：200 {ok:true}；未知任务 404
 //
-// 参数 uploads 为分片上传管理器：nil 时三个 upload 端点一律返回 500（功能未装配）。
+// 参数 uploads 为分片上传管理器：nil 时全部 upload 端点一律返回 500（功能未装配）。
 func NewHandler(root string, lookup TagLookup, mutator *Mutator, uploads *UploadManager) http.Handler {
 	mux := http.NewServeMux()
 
@@ -320,12 +326,16 @@ func NewHandler(root string, lookup TagLookup, mutator *Mutator, uploads *Upload
 			return
 		}
 		if err := uploads.WriteChunk(id, index, r.Body); err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				// id 非法或任务不存在（init 未发生/已被清理），不泄露形态差异
+			switch {
+			case errors.Is(err, fs.ErrNotExist):
+				// id 非法或任务不存在（init 未发生/已被取消或清理），不泄露形态差异
 				httpx.WriteErr(w, http.StatusNotFound, "上传任务不存在")
-				return
+			case errors.Is(err, errChunkIndexOutOfRange):
+				// 序号不在 init 约定的范围内：客户端参数错误，不得占用缓存盘
+				httpx.WriteErr(w, http.StatusBadRequest, "分片序号非法")
+			default:
+				httpx.WriteErr(w, http.StatusInternalServerError, "写入分片失败")
 			}
-			httpx.WriteErr(w, http.StatusInternalServerError, "写入分片失败")
 			return
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -372,6 +382,48 @@ func NewHandler(root string, lookup TagLookup, mutator *Mutator, uploads *Upload
 			return
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"path": finalRel})
+	})
+
+	// GET /api/upload/status：查询会话已收分片，供前端刷新/断网后跳过已传部分
+	mux.HandleFunc("GET /api/upload/status", func(w http.ResponseWriter, r *http.Request) {
+		if uploads == nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, "上传功能未启用")
+			return
+		}
+		id := r.URL.Query().Get("uploadId")
+		status, err := uploads.Status(id)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				// id 形态非法或会话不存在（已取消/被清理/从未 init），不泄露形态差异
+				httpx.WriteErr(w, http.StatusNotFound, "上传任务不存在")
+				return
+			}
+			httpx.WriteErr(w, http.StatusInternalServerError, "读取上传状态失败")
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, status)
+	})
+
+	// POST /api/upload/cancel：取消上传并删除全部分片
+	mux.HandleFunc("POST /api/upload/cancel", func(w http.ResponseWriter, r *http.Request) {
+		if uploads == nil {
+			httpx.WriteErr(w, http.StatusInternalServerError, "上传功能未启用")
+			return
+		}
+		var req uploadCancelRequest
+		if err := httpx.ReadJSON(r, &req); err != nil {
+			httpx.WriteErr(w, http.StatusBadRequest, "请求体非法")
+			return
+		}
+		if err := uploads.Cancel(req.UploadID); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				httpx.WriteErr(w, http.StatusNotFound, "上传任务不存在")
+				return
+			}
+			httpx.WriteErr(w, http.StatusInternalServerError, "取消上传失败")
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 
 	return mux

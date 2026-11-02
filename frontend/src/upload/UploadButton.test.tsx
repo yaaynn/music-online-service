@@ -1,16 +1,23 @@
 // 上传按钮测试：目标已存在（409）时的改名重试流程（冲突对话框 + 仅重发 complete）、
-// 空名/连续冲突/重试失败继续队列与汇总，以及条目列表下载链接的地址与 401 兜底契约
-import { describe, expect, it, vi } from 'vitest'
+// 空名/连续冲突/重试失败继续队列与汇总、主动取消整批并清理服务端会话，
+// 以及条目列表下载链接的地址与 401 兜底契约
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { UploadButton } from './UploadButton'
+import { UPLOAD_SESSIONS_KEY } from './sessions'
 import { EntryList } from '../files/EntryList'
 import { downloadUrl } from '../api/files'
 import type { Entry } from '../api/files'
 import { UNAUTHORIZED_EVENT } from '../api/client'
 import { renderWithProviders } from '../test/helpers'
 import { server } from '../test/msw-handlers'
+
+// 每个用例前清除上传续传记录：避免未完成的冲突/失败用例留下记录影响后续请求序列
+beforeEach(() => {
+  localStorage.removeItem(UPLOAD_SESSIONS_KEY)
+})
 
 // 构造普通文件条目（media 置 null，大小 1 字节）
 function fileEntry(name: string): Entry {
@@ -208,12 +215,55 @@ describe('上传按钮', () => {
       new File([new Uint8Array(10)], 'f2.bin'),
     ])
     // 队列继续：第二个文件仍发起 init 并完成落位
-    await waitFor(() => expect(inits).toEqual(['f1.bin', 'f2.bin']))
+    // 首个文件的分片失败会先经历默认退避重试（500ms + 1s），故放宽等待上限
+    await waitFor(() => expect(inits).toEqual(['f1.bin', 'f2.bin']), { timeout: 3000 })
     expect(completes).toEqual(['f2.bin'])
     // 不得弹出冲突对话框（500 不是 409）
     expect(screen.queryByRole('dialog', { name: '文件已存在' })).not.toBeInTheDocument()
     // 失败就地以中文汇总提示
     expect(await screen.findByText('1 个文件上传失败：f1.bin')).toBeInTheDocument()
+  })
+
+  it('TestCancelStopsBatchAndCleansSession', async () => {
+    // 分片请求挂起，取消按钮中止整批：只处理当前文件，清理服务端会话，不显示失败汇总
+    let cancelCalls = 0
+    let chunkStarted = false
+    let releaseChunk: () => void = () => {}
+    const gate = new Promise<void>((resolve) => { releaseChunk = resolve })
+    server.use(
+      http.post('*/api/upload/init', () => HttpResponse.json({ uploadId: 'u1' })),
+      http.post('*/api/upload/chunk', async () => {
+        chunkStarted = true
+        await gate
+        return HttpResponse.json({})
+      }),
+      http.post('*/api/upload/cancel', () => {
+        cancelCalls += 1
+        return HttpResponse.json({ ok: true })
+      }),
+    )
+    renderWithProviders(
+      <UploadButton currentPath="a" onUploaded={() => {}} />,
+      { user: 'alice' },
+    )
+    const user = userEvent.setup()
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    await user.upload(input, [
+      new File([new Uint8Array(10)], 'a.bin'),
+      new File([new Uint8Array(10)], 'b.bin'),
+    ])
+    // 等首个分片请求真正开始，再点取消，确保中止的是在途请求
+    await waitFor(() => expect(chunkStarted).toBe(true))
+    await user.click(await screen.findByRole('button', { name: '取消' }))
+    // 无论 abort 是否直接打断 MSW 的挂起响应，都放行请求，避免用例悬挂
+    releaseChunk()
+
+    // 显示中性提示，不计入失败汇总
+    expect(await screen.findByText('已取消上传')).toBeInTheDocument()
+    expect(screen.queryByText(/个文件上传失败/)).not.toBeInTheDocument()
+    // 服务端会话被取消，且队列未继续到第二个文件（init 只发生一次）
+    await waitFor(() => expect(cancelCalls).toBe(1))
+    expect(screen.queryByText('b.bin')).not.toBeInTheDocument()
   })
 
   it('TestSuccessNotifiesFilesChanged', async () => {

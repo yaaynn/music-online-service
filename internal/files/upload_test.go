@@ -9,8 +9,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestUploadCompleteNotifiesChange 验证 Complete 成功落位后才触发缓存失效通知：
@@ -434,7 +436,317 @@ func TestUploadHandlerEndToEnd(t *testing.T) {
 	}
 }
 
-// TestUploadDisabled 验证 uploads 未装配（nil）时三个 upload 端点一律 500：
+// TestUploadStatus 验证 status 端点返回会话快照：目标信息、分片总数、
+// 已收块号（按数值升序，而非文件名字典序）与已收字节数；空会话返回 [] 而非 null。
+func TestUploadStatus(t *testing.T) {
+	root := t.TempDir()
+	cache := t.TempDir()
+	m := NewUploadManager(root, cache)
+	h := NewHandler(root, nilLookup, nil, m)
+
+	// 三片任务只写 0/2 号片：status 应准确报告缺 1 号
+	id, err := m.Init("music", "x.mp3", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.WriteChunk(id, 0, strings.NewReader("AAA")); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.WriteChunk(id, 2, strings.NewReader("CCC")); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/upload/status?uploadId="+id, nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status 应 200，实际 %d，body: %s", rec.Code, rec.Body.String())
+	}
+	var status uploadStatus
+	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
+		t.Fatalf("status 响应体应为 JSON: %v\nbody: %s", err, rec.Body.String())
+	}
+	if status.UploadID != id || status.Path != "music" || status.Filename != "x.mp3" || status.TotalChunks != 3 {
+		t.Errorf("status 元信息不符: %+v", status)
+	}
+	if !reflect.DeepEqual(status.ReceivedChunks, []int{0, 2}) {
+		t.Errorf("已收分片应为 [0 2]，实际: %v", status.ReceivedChunks)
+	}
+	if status.ReceivedBytes != 6 {
+		t.Errorf("已收字节应为 6，实际: %d", status.ReceivedBytes)
+	}
+
+	// 新任务的空会话：receivedChunks 必须是 []，不能序列化成 null
+	emptyID, err := m.Init("music", "empty.mp3", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/api/upload/status?uploadId="+emptyID, nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("空会话 status 应 200，实际 %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), `"receivedChunks":[]`) {
+		t.Errorf("空会话 receivedChunks 应序列化为 []，实际: %s", rec.Body.String())
+	}
+}
+
+// TestUploadStatusUnknownID 验证 status/cancel 对未知与非法 id 一律 404：
+// 不泄露"形态非法"与"任务不存在"的差异。
+func TestUploadStatusUnknownID(t *testing.T) {
+	root := t.TempDir()
+	h := NewHandler(root, nilLookup, nil, NewUploadManager(root, t.TempDir()))
+	bad := "0123456789abcdef0123456789abcdef" // 形态合法但不存在
+
+	for _, id := range []string{bad, "../evil", ""} {
+		req := httptest.NewRequest(http.MethodGet, "/api/upload/status?uploadId="+id, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("status id=%q 应 404，实际 %d", id, rec.Code)
+		}
+	}
+	rec := postJSON(h, "/api/upload/cancel", fmt.Sprintf(`{"uploadId":%q}`, bad))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("cancel 未知 id 应 404，实际 %d", rec.Code)
+	}
+}
+
+// TestUploadCancel 验证取消上传：handler 返回 200，任务目录被删除，
+// 之后写分片/查状态/再取消均按任务不存在返回 404。
+func TestUploadCancel(t *testing.T) {
+	root := t.TempDir()
+	cache := t.TempDir()
+	m := NewUploadManager(root, cache)
+	h := NewHandler(root, nilLookup, nil, m)
+
+	id, err := m.Init("music", "x.mp3", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.WriteChunk(id, 0, strings.NewReader("AAA")); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := postJSON(h, "/api/upload/cancel", fmt.Sprintf(`{"uploadId":%q}`, id))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cancel 应 200，实际 %d，body: %s", rec.Code, rec.Body.String())
+	}
+	// 任务目录（分片 + meta）一并删除
+	if _, err := os.Stat(filepath.Join(cache, "uploads", id)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("取消后任务目录应删除，实际 Stat: %v", err)
+	}
+	// 取消后写分片 → 404
+	req := httptest.NewRequest(http.MethodPost, "/api/upload/chunk?uploadId="+id+"&index=1", strings.NewReader("BBB"))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("取消后写分片应 404，实际 %d", rec.Code)
+	}
+	// 取消后查状态 → 404
+	req = httptest.NewRequest(http.MethodGet, "/api/upload/status?uploadId="+id, nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("取消后查状态应 404，实际 %d", rec.Code)
+	}
+	// 重复取消 → 404（幂等语义由客户端按 404 视为已取消）
+	rec = postJSON(h, "/api/upload/cancel", fmt.Sprintf(`{"uploadId":%q}`, id))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("重复取消应 404，实际 %d", rec.Code)
+	}
+}
+
+// TestUploadChunkIndexOutOfRange 验证分片序号越界会被拒绝：
+// handler 返回 400，缓存目录中不会出现范围外的分片文件。
+func TestUploadChunkIndexOutOfRange(t *testing.T) {
+	root := t.TempDir()
+	cache := t.TempDir()
+	m := NewUploadManager(root, cache)
+	h := NewHandler(root, nilLookup, nil, m)
+
+	id, err := m.Init("music", "x.mp3", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// handler 层：index == totalChunks（越界）→ 400
+	req := httptest.NewRequest(http.MethodPost, "/api/upload/chunk?uploadId="+id+"&index=2", strings.NewReader("X"))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("越界分片应 400，实际 %d，body: %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(cache, "uploads", id, "2.part")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("越界分片不得落盘，实际 Stat: %v", err)
+	}
+	// 管理器层：负数序号同样被哨兵拒绝（handler 已前置拦截，此处兜底直接调用方）
+	if err := m.WriteChunk(id, -1, strings.NewReader("X")); !errors.Is(err, errChunkIndexOutOfRange) {
+		t.Errorf("负数序号应包裹 errChunkIndexOutOfRange，实际: %v", err)
+	}
+}
+
+// failAfterReader 先返回一段数据再报错，模拟客户端在分片传输中途断网。
+type failAfterReader struct {
+	sent bool
+}
+
+func (r *failAfterReader) Read(p []byte) (int, error) {
+	if !r.sent {
+		r.sent = true
+		n := copy(p, "AAA")
+		return n, nil
+	}
+	return 0, errors.New("模拟传输中断")
+}
+
+// TestUploadChunkWriteFailureLeavesNoPartial 验证分片写入中途失败不会留下半截 .part：
+// 否则 status 会把未写完的块误报为已收，续传跳过它就会得到截断的最终文件。
+func TestUploadChunkWriteFailureLeavesNoPartial(t *testing.T) {
+	root := t.TempDir()
+	cache := t.TempDir()
+	m := NewUploadManager(root, cache)
+
+	id, err := m.Init("music", "x.mp3", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.WriteChunk(id, 0, &failAfterReader{}); err == nil {
+		t.Fatal("中途失败的分片写入应返回错误")
+	}
+
+	// 正式分片与临时文件都不得残留
+	upDir := filepath.Join(cache, "uploads", id)
+	entries, err := os.ReadDir(upDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.Contains(entry.Name(), ".part") {
+			t.Errorf("失败的分片不应残留任何 part 文件，实际: %s", entry.Name())
+		}
+	}
+	// status 应报告没有已收分片，前端会重新补传该块
+	status, err := m.Status(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(status.ReceivedChunks) != 0 || status.ReceivedBytes != 0 {
+		t.Errorf("失败分片不应计入已收，实际: %+v", status)
+	}
+}
+
+// TestUploadCleanupStale 验证过期清理只删除空闲超时的合法任务目录：
+// 超时任务删除、最近有写入的任务保留、非 uploadId 命名的目录一律不碰。
+func TestUploadCleanupStale(t *testing.T) {
+	root := t.TempDir()
+	cache := t.TempDir()
+	m := NewUploadManager(root, cache)
+	m.SetTTL(time.Hour)
+
+	// 超时任务：写入分片后把 meta、分片与目录时间都拨回 2 小时前
+	oldID, err := m.Init("music", "old.mp3", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.WriteChunk(oldID, 0, strings.NewReader("old")); err != nil {
+		t.Fatal(err)
+	}
+	oldDir := filepath.Join(cache, "uploads", oldID)
+	oldTime := time.Now().Add(-2 * time.Hour)
+	for _, name := range []string{"meta.json", "0.part"} {
+		if err := os.Chtimes(filepath.Join(oldDir, name), oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chtimes(oldDir, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// 新任务：刚写入分片，应当保留
+	freshID, err := m.Init("music", "fresh.mp3", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.WriteChunk(freshID, 0, strings.NewReader("fresh")); err != nil {
+		t.Fatal(err)
+	}
+
+	// 非 uploadId 命名的目录：即使很旧也不属于本管理器，不得删除
+	foreignDir := filepath.Join(cache, "uploads", "keep-me")
+	if err := os.MkdirAll(foreignDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(foreignDir, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	removed, err := m.CleanupStale(time.Now())
+	if err != nil {
+		t.Fatalf("清理不应报错: %v", err)
+	}
+	if removed != 1 {
+		t.Errorf("应清理 1 个过期任务，实际 %d", removed)
+	}
+	if _, err := os.Stat(oldDir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("过期任务目录应删除，实际 Stat: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cache, "uploads", freshID)); err != nil {
+		t.Errorf("新任务目录应保留: %v", err)
+	}
+	if _, err := os.Stat(foreignDir); err != nil {
+		t.Errorf("非 uploadId 目录应保留: %v", err)
+	}
+}
+
+// TestUploadResumeAcrossManagerRestart 验证断点续传的磁盘持久性：
+// 进程重启后新管理器仍能读到旧任务的分片，status 报告已收块，
+// 补传缺失块即可完成，拼接内容按分片序号正确。
+func TestUploadResumeAcrossManagerRestart(t *testing.T) {
+	root := t.TempDir()
+	cache := t.TempDir()
+
+	// 第一个管理器实例：建任务并写入 0/2 号片
+	m1 := NewUploadManager(root, cache)
+	id, err := m1.Init("music", "x.mp3", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m1.WriteChunk(id, 0, strings.NewReader("AAA")); err != nil {
+		t.Fatal(err)
+	}
+	if err := m1.WriteChunk(id, 2, strings.NewReader("CCC")); err != nil {
+		t.Fatal(err)
+	}
+
+	// 模拟进程重启：新实例复用同一缓存目录，status 应看到 0/2 号片
+	m2 := NewUploadManager(root, cache)
+	status, err := m2.Status(id)
+	if err != nil {
+		t.Fatalf("重启后 status 不应报错: %v", err)
+	}
+	if !reflect.DeepEqual(status.ReceivedChunks, []int{0, 2}) || status.ReceivedBytes != 6 {
+		t.Errorf("重启后已收分片应为 [0 2]/6 字节，实际: %+v", status)
+	}
+
+	// 只补传缺失的 1 号片，然后 complete → 内容 AAABBBCCC
+	if err := m2.WriteChunk(id, 1, strings.NewReader("BBB")); err != nil {
+		t.Fatal(err)
+	}
+	final, err := m2.Complete(id, "", "")
+	if err != nil {
+		t.Fatalf("续传 complete 不应报错: %v", err)
+	}
+	if final != "music/x.mp3" {
+		t.Errorf("落位路径应为 music/x.mp3，实际 %q", final)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "music", "x.mp3"))
+	if err != nil || string(data) != "AAABBBCCC" {
+		t.Errorf("续传拼接内容应为 AAABBBCCC，实际: %q, %v", data, err)
+	}
+}
+
+// TestUploadDisabled 验证 uploads 未装配（nil）时全部 upload 端点一律 500：
 // 其余端点不受影响（对照一个 files 端点仍正常）。
 func TestUploadDisabled(t *testing.T) {
 	root := t.TempDir()
@@ -451,5 +763,15 @@ func TestUploadDisabled(t *testing.T) {
 	}
 	if rec := postJSON(h, "/api/upload/complete", `{}`); rec.Code != http.StatusInternalServerError {
 		t.Errorf("uploads=nil 时 complete 应 500，实际 %d", rec.Code)
+	}
+	// status/cancel 同样拒绝：功能未装配时不得空指针 panic
+	req = httptest.NewRequest(http.MethodGet, "/api/upload/status?uploadId=x", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("uploads=nil 时 status 应 500，实际 %d", rec.Code)
+	}
+	if rec := postJSON(h, "/api/upload/cancel", `{}`); rec.Code != http.StatusInternalServerError {
+		t.Errorf("uploads=nil 时 cancel 应 500，实际 %d", rec.Code)
 	}
 }

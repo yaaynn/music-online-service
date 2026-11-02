@@ -45,6 +45,9 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.RefreshTTLHours != 1440 {
 		t.Errorf("RefreshTTLHours 默认值应为 1440，实际: %d", cfg.RefreshTTLHours)
 	}
+	if cfg.UploadTTLHours != 24 {
+		t.Errorf("UploadTTLHours 默认值应为 24，实际: %d", cfg.UploadTTLHours)
+	}
 }
 
 // TestLoadGeneratesSecret 验证：jwt_secret 为空时自动生成 64 位 hex 密钥，
@@ -116,6 +119,7 @@ func TestLoadCustomValues(t *testing.T) {
 		"db_path = \"" + filepath.ToSlash(filepath.Join(tmpDir, "db.sqlite")) + "\"",
 		"access_ttl_hours = 24",
 		"refresh_ttl_hours = 48",
+		"upload_ttl_hours = 12",
 		"jwt_secret = \"preset-secret\"",
 	}, "\n")
 	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
@@ -134,6 +138,9 @@ func TestLoadCustomValues(t *testing.T) {
 	}
 	if cfg.RefreshTTLHours != 48 {
 		t.Errorf("RefreshTTLHours 应为 48，实际: %d", cfg.RefreshTTLHours)
+	}
+	if cfg.UploadTTLHours != 12 {
+		t.Errorf("UploadTTLHours 应为 12，实际: %d", cfg.UploadTTLHours)
 	}
 	if cfg.JWTSecret != "preset-secret" {
 		t.Errorf("显式配置的 jwt_secret 应原样保留，实际: %q", cfg.JWTSecret)

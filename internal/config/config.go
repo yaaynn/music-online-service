@@ -25,6 +25,7 @@ type Config struct {
 	DBPath          string `toml:"db_path"`           // SQLite 数据库路径，默认 "./data/users.db"
 	AccessTTLHours  int    `toml:"access_ttl_hours"`  // 访问令牌有效期（小时），默认 720（30 天）
 	RefreshTTLHours int    `toml:"refresh_ttl_hours"` // 刷新令牌有效期（小时），默认 1440（60 天）
+	UploadTTLHours  int    `toml:"upload_ttl_hours"`  // 上传会话空闲有效期（小时），默认 24
 	JWTSecret       string `toml:"jwt_secret"`        // JWT 签名密钥，为空时自动生成
 }
 
@@ -55,6 +56,9 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.RefreshTTLHours == 0 {
 		cfg.RefreshTTLHours = 1440
+	}
+	if cfg.UploadTTLHours == 0 {
+		cfg.UploadTTLHours = 24
 	}
 
 	// 密钥为空时，读取或生成密钥文件

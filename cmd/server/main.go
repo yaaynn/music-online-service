@@ -107,6 +107,15 @@ func run(configPath string) error {
 	fileMutator.SetPathSyncer(collectionPathSync{store: collections})
 	// 分片上传管理器：Complete 成功后同样需要让音乐库缓存失效
 	uploadManager := files.NewUploadManager(cfg.StorageDir, cfg.CacheDir)
+	// 会话空闲有效期来自配置（默认 24 小时），并先清理上次进程遗留的过期分片，
+	// 随后由后台循环每小时清理一次；清理失败只告警，不阻止服务启动
+	uploadManager.SetTTL(time.Duration(cfg.UploadTTLHours) * time.Hour)
+	if removed, err := uploadManager.CleanupStale(time.Now()); err != nil {
+		fmt.Fprintf(os.Stderr, "启动清理过期上传任务失败: %v\n", err)
+	} else if removed > 0 {
+		fmt.Printf("已清理 %d 个过期上传任务\n", removed)
+	}
+	uploadManager.StartCleanupLoop(time.Hour)
 	filesH := files.NewHandler(
 		cfg.StorageDir,
 		tagger.Lookup, // CachedTagger.Lookup 恰好满足 files.TagLookup 签名
