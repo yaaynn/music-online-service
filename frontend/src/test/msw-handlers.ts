@@ -70,6 +70,8 @@ export const server = setupServer(
   // 歌词：默认无歌词（含歌词的页面/组件用例自行覆盖）
   http.get('*/api/media/lyrics', () =>
     HttpResponse.json({ synced: false, source: 'none', lines: [] })),
+  // 视频字幕存在性探测：默认无字幕（404），需要字幕的用例自行覆盖为 200
+  http.head('*/api/media/subtitle', () => new HttpResponse(null, { status: 404 })),
 
   // ===== 音乐库 =====
   // 音乐库扫描结果：默认空库（需要聚合数据的用例自行覆盖）

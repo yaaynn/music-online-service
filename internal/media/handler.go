@@ -20,6 +20,9 @@ import (
 //   - GET /api/media/lyrics?path=R  歌词查询（实现在 lyrics.go）：同名 .lrc 优先，
 //     其次内嵌歌词；无歌词也返回 200（source:"none"、lines:[]）；
 //     路径穿越/目录 → 400，文件不存在 → 404；tagger 为 nil 时跳过内嵌来源、仍读 .lrc
+//   - GET /api/media/subtitle?path=R 视频外挂字幕（实现在 subtitle.go）：查找同目录同名的
+//     .vtt/.srt（.vtt 优先、大小写不敏感），统一输出 WebVTT；无字幕/无有效 cue → 404；
+//     路径穿越/目录 → 400，视频文件不存在 → 404
 //
 // 鉴权由装配方在 mux 外套 auth.RequireAuth（任务 12 统一组装），本包不做鉴权。
 // 注意：本包不可 import internal/files（files 的目录浏览引用本包类型，会成环），
@@ -129,6 +132,41 @@ func NewHandler(root string, tagger *CachedTagger) http.Handler {
 		}
 
 		httpx.WriteJSON(w, http.StatusOK, res)
+	})
+
+	// GET /api/media/subtitle：返回与视频同名外挂字幕的 WebVTT 内容
+	mux.HandleFunc("GET /api/media/subtitle", func(w http.ResponseWriter, r *http.Request) {
+		rel := r.URL.Query().Get("path")
+		abs, err := pathsafe.Resolve(root, rel)
+		if err != nil {
+			// 穿越路径/绝对路径属于客户端参数错误，与 stream/cover/lyrics 同口径
+			httpx.WriteErr(w, http.StatusBadRequest, "路径非法")
+			return
+		}
+
+		// 先校验主文件：不存在 → 404；目录 → 400（字幕接口以视频文件为查询对象）
+		fi, err := os.Stat(abs)
+		if err != nil {
+			httpx.WriteErr(w, http.StatusNotFound, "文件不存在")
+			return
+		}
+		if fi.IsDir() {
+			httpx.WriteErr(w, http.StatusBadRequest, "路径非法")
+			return
+		}
+
+		// 找不到同名 .vtt/.srt 或转换后无有效 cue 时统一 404，前端据此不渲染 <track>
+		vtt, ok := loadSubtitle(abs)
+		if !ok {
+			httpx.WriteErr(w, http.StatusNotFound, "未找到字幕")
+			return
+		}
+
+		// 字幕统一为 UTF-8 WebVTT；no-cache 保证替换字幕文件后刷新即可生效
+		w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(vtt)
 	})
 
 	return mux

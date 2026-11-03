@@ -1,11 +1,13 @@
 // 视频播放模态：以 <video> 在线播放选中的视频文件；
+// 打开时探测同目录同名外挂字幕（后端把 .srt/.vtt 统一转成 WebVTT），
+// 存在则挂载 <track>（默认开启，可在原生控件中关闭）；
 // 加载/解码失败时先用 HEAD 探测区分「文件已不存在」与「格式不支持」：
 // 文件缺失只提示文件名与路径（便于排查目录重构，不给无效的下载链接），
 // 其他情况沿用原有中文提示 + 下载兜底；关闭即卸载（video 元素随之移除、播放停止）
 import { useEffect, useRef, useState } from 'react'
 import { downloadUrl } from '../api/files'
 import { ensureAuthorized } from '../api/client'
-import { probeMissingFile, streamUrl } from '../api/media'
+import { probeMissingFile, probeSubtitle, streamUrl, subtitleUrl } from '../api/media'
 import type { Track } from './PlayerContext'
 
 interface VideoModalProps {
@@ -19,6 +21,8 @@ type Failure = 'missing' | 'unsupported' | null
 export function VideoModal({ track, onClose }: VideoModalProps) {
   // 播放失败类型：null 时正常渲染 video 元素
   const [failure, setFailure] = useState<Failure>(null)
+  // 是否存在同名外挂字幕：探测完成前为 false（不渲染空 <track>）
+  const [hasSubtitle, setHasSubtitle] = useState(false)
   // 组件是否仍挂载：探测是异步的，弹窗关闭后不再写状态
   const mountedRef = useRef(true)
   // 是否已有探测在飞：同一轮失败可能连续触发 error，只探测一次
@@ -29,6 +33,17 @@ export function VideoModal({ track, onClose }: VideoModalProps) {
     mountedRef.current = true
     return () => { mountedRef.current = false }
   }, [])
+
+  // 字幕探测：切换视频先复位，迟到结果用 active 标记丢弃，避免串片
+  useEffect(() => {
+    let active = true
+    setHasSubtitle(false)
+    void (async () => {
+      const exists = await probeSubtitle(track.path)
+      if (active) setHasSubtitle(exists)
+    })()
+    return () => { active = false }
+  }, [track.path])
 
   // 视频出错回调：先校验会话（401 走全局登录跳转），再异步判定失败类型
   const handleError = () => {
@@ -72,14 +87,25 @@ export function VideoModal({ track, onClose }: VideoModalProps) {
             <a href={downloadUrl(track.path)} download>下载该文件</a>
           </div>
         ) : (
-          /* 播放分支：Cookie 鉴权由浏览器对同源请求自动携带，标签 src 无需附加令牌 */
+          /* 播放分支：Cookie 鉴权由浏览器对同源请求自动携带，标签 src 无需附加令牌；
+             有外挂字幕时挂 <track>，default 默认开启，用户可在原生控件关闭 */
           <video
             className="video-modal-player"
             controls
             autoPlay
             src={streamUrl(track.path)}
             onError={handleError}
-          />
+          >
+            {hasSubtitle && (
+              <track
+                kind="subtitles"
+                src={subtitleUrl(track.path)}
+                srcLang="zh"
+                label="字幕"
+                default
+              />
+            )}
+          </video>
         )}
       </div>
     </div>

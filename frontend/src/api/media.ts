@@ -31,6 +31,12 @@ export function streamUrl(path: string): string {
   return `/api/media/stream?path=${encodeURIComponent(path)}`
 }
 
+// 视频字幕地址：后端查找与视频同目录同名的 .vtt/.srt，
+// 统一转换为 WebVTT 后返回（无字幕时 404）
+export function subtitleUrl(path: string): string {
+  return `/api/media/subtitle?path=${encodeURIComponent(path)}`
+}
+
 // 封面地址（仅 hasCover 的音频使用；无封面时后端返回 404，调用方以 onError 隐藏兜底）
 export function coverUrl(path: string): string {
   return `/api/media/cover?path=${encodeURIComponent(path)}`
@@ -66,6 +72,22 @@ export async function probeMissingFile(path: string): Promise<boolean> {
   try {
     const resp = await fetch(streamUrl(path), { method: 'HEAD', signal: controller.signal })
     return resp.status === 404
+  } catch {
+    return false
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+// 探测视频是否有外挂字幕：HEAD 字幕地址，仅 200 视为有字幕。
+// 404（无字幕/字幕无效）、其他状态、网络异常或超时一律按无字幕处理，
+// 避免字幕探测失败阻塞视频播放或无意义地渲染空 <track>。
+export async function probeSubtitle(path: string): Promise<boolean> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => { controller.abort() }, PROBE_TIMEOUT_MS)
+  try {
+    const resp = await fetch(subtitleUrl(path), { method: 'HEAD', signal: controller.signal })
+    return resp.status === 200
   } catch {
     return false
   } finally {
