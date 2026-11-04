@@ -2,6 +2,7 @@
   "name": "frontend",
   "private": true,
   "version": "0.1.0",
+  "description": "家庭云音乐桌面客户端",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
@@ -9,7 +10,8 @@
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
     "electron:dev": "electron .",
-    "electron:build": "electron-builder"
+    "electron:build": "electron-builder",
+    "electron:build:win": "electron-builder --win nsis --x64"
   },
   "dependencies": {
     "react": "^19.3.1",

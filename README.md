@@ -89,3 +89,24 @@ sudo systemctl enable --now music   # 开机自启并立即拉起，崩溃自动
 **6. 局域网访问验证**
 
 浏览器打开 `http://<服务器IP>:8080`，用步骤 3 创建的用户登录，确认能浏览、播放、上传即部署成功。
+
+## 打包 Windows 桌面客户端
+
+桌面客户端只连接已运行的服务（默认 `http://localhost:8080`，可用 `MOS_SERVER` 覆盖），不内置后端。
+
+```bash
+cd frontend
+pnpm install
+pnpm electron:build:win
+# 产物：frontend/release/家庭云音乐-<version>-win-x64.exe
+```
+
+国内网络首次打包若下载 Electron/NSIS 超时，可设置镜像后重试：
+
+```bash
+ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ \
+ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/ \
+pnpm electron:build:win
+```
+
+macOS 交叉构建 Windows NSIS 安装包已验证；Linux 未验证。安装包未签名，Windows SmartScreen 可能提示未知发布者。
