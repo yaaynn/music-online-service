@@ -29,9 +29,12 @@ var audioExts = map[string]bool{
 }
 
 // tagCacheVersion 是标签缓存记录的版本号：
-// v2 新增 TrackNumber 字段；旧缓存（无 version 或版本不符）必须重新解析，
-// 避免继续返回 TrackNumber=0 导致专辑内曲目排序退化。
-const tagCacheVersion = 2
+// v2 新增 TrackNumber 字段；v3 修复被误当作 ISO-8859-1/UTF-8 解码的 GBK 标签文本；
+// v4 在修复逻辑中补充"UTF-8 中文被声明为 ISO-8859-1"的优先判定（避免二次乱码）；
+// v5 补充 ID3v1 字段截断 UTF-8 的还原；v6 处理 GB18030 解码尾部的替换符（截断汉字）；
+// v7 增加单汉字短标签（MCÃÎ → MC梦）的字节回环修复。
+// 旧缓存（无 version 或版本不符）必须重新解析，避免继续返回乱码标签或 TrackNumber=0。
+const tagCacheVersion = 7
 
 // cacheEntry 是一条标签缓存记录：内存 map 与磁盘 JSON 共用同一结构。
 type cacheEntry struct {
@@ -89,10 +92,12 @@ func (t *CachedTagger) Lookup(absPath string) *MediaInfo {
 	// 缓存未命中：实时解析（dhowden/tag 支持 ID3v1/v2、MP4、FLAC、OGG/Vorbis）
 	e := cacheEntry{Version: tagCacheVersion, ModTime: fi.ModTime()}
 	if md, err := t.parse(absPath); err == nil {
+		// 标签文本统一做编码修复：部分中文音频声明 ISO-8859-1/UTF-8 但实际写入 GBK，
+		// 直接使用会在文件页与音乐库中显示乱码（见 tagtext.go）
 		e.Info = MediaInfo{
-			Title:  md.Title(),
-			Artist: md.Artist(),
-			Album:  md.Album(),
+			Title:  repairTagText(md.Title()),
+			Artist: repairTagText(md.Artist()),
+			Album:  repairTagText(md.Album()),
 		}
 		// 曲目序号用于专辑内排序；库同时返回总数，专辑排序只需要序号本身。
 		// 部分文件写作 "3/12"，dhowden/tag 已解析为 3；无该标签或非法时返回 0。
