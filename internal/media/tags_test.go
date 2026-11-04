@@ -54,13 +54,21 @@ func syncsafe(n int) []byte {
 	return []byte{byte(n >> 21 & 0x7F), byte(n >> 14 & 0x7F), byte(n >> 7 & 0x7F), byte(n & 0x7F)}
 }
 
-// buildID3v23MP3 组装最小 ID3v2.3 MP3 字节：10 字节头（版本 3、无标志、syncsafe 帧总长）+ 四个帧
-// （TIT2/TPE1/TALB 文本帧 + APIC 封面帧），不含真实 MPEG 音频数据——标签解析无需音频帧。
+// buildID3v23MP3 组装最小 ID3v2.3 MP3 字节（不含 TRCK 曲目序号帧）。
 func buildID3v23MP3(title, artist, album string) []byte {
+	return buildID3v23MP3WithTrack(title, artist, album, "")
+}
+
+// buildID3v23MP3WithTrack 在基础标签外按需加入 TRCK 帧：
+// track 为空表示无曲目序号；可写 "3" 或 "3/12"（后者表示第 3 首/共 12 首）。
+func buildID3v23MP3WithTrack(title, artist, album, track string) []byte {
 	var frames []byte
 	frames = append(frames, id3v23Frame("TIT2", utf16Text(title))...)
 	frames = append(frames, id3v23Frame("TPE1", utf16Text(artist))...)
 	frames = append(frames, id3v23Frame("TALB", utf16Text(album))...)
+	if track != "" {
+		frames = append(frames, id3v23Frame("TRCK", utf16Text(track))...)
+	}
 	frames = append(frames, id3v23Frame("APIC", apicData())...)
 
 	hdr := []byte{'I', 'D', '3', 0x03, 0x00, 0x00}
@@ -120,6 +128,28 @@ func TestLookupParsesTags(t *testing.T) {
 	}
 	if _, err := os.Stat(tagCachePath(cacheDir, abs)); err != nil {
 		t.Fatalf("标签缓存 json 应落盘 %s: %v", tagCachePath(cacheDir, abs), err)
+	}
+}
+
+// TestLookupParsesTrackNumber 验证 TRCK 帧解析：
+// "3/12" 取曲目序号 3，并经磁盘缓存跨实例复用，避免排序字段丢失。
+func TestLookupParsesTrackNumber(t *testing.T) {
+	root := t.TempDir()
+	cacheDir := t.TempDir()
+	abs := writeMP3(t, root, "tracked.mp3", buildID3v23MP3WithTrack("标题", "歌手", "专辑", "3/12"))
+
+	info := NewCachedTagger(cacheDir).Lookup(abs)
+	if info == nil {
+		t.Fatal("带 TRCK 的 mp3 应解析出 MediaInfo，实际 nil")
+	}
+	if info.TrackNumber != 3 {
+		t.Fatalf("曲目序号应为 3，实际 %d", info.TrackNumber)
+	}
+
+	// 新实例读取磁盘缓存（版本已随 TrackNumber 升到 v2），序号仍需保留
+	cached := NewCachedTagger(cacheDir).Lookup(abs)
+	if cached == nil || cached.TrackNumber != 3 {
+		t.Fatalf("缓存复用的曲目序号应为 3，实际 %+v", cached)
 	}
 }
 

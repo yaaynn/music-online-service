@@ -4,11 +4,12 @@ import { api } from './client'
 
 // 音频标签信息：有标签但字段缺失时为零值对象（空串/false）
 export interface MediaInfo {
-  title: string      // 曲目标题
-  artist: string     // 艺术家
-  album: string      // 专辑
-  hasCover: boolean  // 是否内嵌封面图
-  duration: number   // 时长（秒）；0 表示未知或格式暂不支持
+  title: string           // 曲目标题
+  artist: string          // 艺术家
+  album: string           // 专辑
+  trackNumber?: number    // 曲目序号（后端返回；旧本地快照可能缺失，缺失视为未知）
+  hasCover: boolean       // 是否内嵌封面图
+  duration: number        // 时长（秒）；0 表示未知或格式暂不支持
 }
 
 // 目录条目：name 为当前目录下的名称；size 单位字节；modTime 为 RFC3339 时间；

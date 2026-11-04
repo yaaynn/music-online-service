@@ -69,7 +69,7 @@ type Album struct {
 	Album     string  `json:"album"`     // 专辑名（空白归一为「未知专辑」）
 	Artist    string  `json:"artist"`    // 歌手名（空白归一为「未知歌手」）
 	CoverPath *string `json:"coverPath"` // 组内第一首有封面曲目的相对路径；无封面为 null
-	Tracks    []Track `json:"tracks"`    // 曲目，按文件名升序
+	Tracks    []Track `json:"tracks"`    // 曲目：先按标签曲目序号升序，序号缺失的排在末尾并按文件名升序
 }
 
 // ArtistCount 是歌手维度的曲目统计，字段名由 API 契约锁定。
@@ -153,8 +153,18 @@ func (s *scanner) scan() (*Result, error) {
 
 	albums := make([]Album, 0, len(groups))
 	for key, tracks := range groups {
-		// 曲目按文件名升序；同名时以相对路径兜底，保证结果确定
+		// 曲目排序：有标签曲目序号（>0）的排在前并按序号升序；
+		// 无序号（0）的排在末尾，再按文件名升序；同名时以相对路径兜底，保证结果确定。
 		sort.Slice(tracks, func(i, j int) bool {
+			ti, tj := tracks[i].Media.TrackNumber, tracks[j].Media.TrackNumber
+			// 是否带有效序号：带序号的一组始终排在无序号之前
+			hasI, hasJ := ti > 0, tj > 0
+			if hasI != hasJ {
+				return hasI
+			}
+			if hasI && ti != tj {
+				return ti < tj
+			}
 			if tracks[i].Name != tracks[j].Name {
 				return tracks[i].Name < tracks[j].Name
 			}

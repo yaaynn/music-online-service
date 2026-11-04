@@ -29,8 +29,9 @@ var audioExts = map[string]bool{
 }
 
 // tagCacheVersion 是标签缓存记录的版本号：
-// 新增时长字段后旧缓存（无 version 或版本不符）必须重新解析，避免继续返回 Duration=0。
-const tagCacheVersion = 1
+// v2 新增 TrackNumber 字段；旧缓存（无 version 或版本不符）必须重新解析，
+// 避免继续返回 TrackNumber=0 导致专辑内曲目排序退化。
+const tagCacheVersion = 2
 
 // cacheEntry 是一条标签缓存记录：内存 map 与磁盘 JSON 共用同一结构。
 type cacheEntry struct {
@@ -92,6 +93,11 @@ func (t *CachedTagger) Lookup(absPath string) *MediaInfo {
 			Title:  md.Title(),
 			Artist: md.Artist(),
 			Album:  md.Album(),
+		}
+		// 曲目序号用于专辑内排序；库同时返回总数，专辑排序只需要序号本身。
+		// 部分文件写作 "3/12"，dhowden/tag 已解析为 3；无该标签或非法时返回 0。
+		if track, _ := md.Track(); track > 0 {
+			e.Info.TrackNumber = track
 		}
 		// 内嵌封面落盘；写入失败仅视为无封面，不阻断标签信息返回
 		if pic := md.Picture(); pic != nil && len(pic.Data) > 0 {

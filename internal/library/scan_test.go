@@ -207,6 +207,42 @@ func TestScanAggregates(t *testing.T) {
 	}
 }
 
+// TestScanOrdersTracksByTrackNumber 验证专辑内排序：
+// 优先按标签曲目序号升序；序号相同时按文件名；无序号（0）的曲目排在末尾。
+func TestScanOrdersTracksByTrackNumber(t *testing.T) {
+	root := t.TempDir()
+	// 文件名刻意与曲目序号相反，确保断言能区分「文件名排序」与「曲目序号排序」
+	writeFile(t, root, "A/z.mp3", []byte("1"))
+	writeFile(t, root, "A/a.mp3", []byte("2"))
+	writeFile(t, root, "A/b.mp3", []byte("3"))
+	writeFile(t, root, "A/m.mp3", []byte("4"))
+
+	tg := &mapTagger{tags: map[string]*media.MediaInfo{
+		"z.mp3": {Title: "第一首", Artist: "歌手", Album: "专辑", TrackNumber: 1, HasCover: true},
+		"a.mp3": {Title: "第二首", Artist: "歌手", Album: "专辑", TrackNumber: 2},
+		"b.mp3": {Title: "第三首", Artist: "歌手", Album: "专辑", TrackNumber: 2},
+		"m.mp3": {Title: "无序号", Artist: "歌手", Album: "专辑"},
+	}}
+
+	res, err := Scan(root, tg)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	a := findAlbum(res, "专辑")
+	if a == nil {
+		t.Fatalf("应存在「专辑」分组，实际 %+v", res.Albums)
+	}
+	// 序号 1 → 序号 2（a/b 同名次按文件名）→ 无序号
+	want := []string{"A/z.mp3", "A/a.mp3", "A/b.mp3", "A/m.mp3"}
+	if got := albumTrackPaths(a); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("曲目顺序应为 %v，实际 %v", want, got)
+	}
+	// 排序后首曲（z.mp3）有封面，coverPath 应随新顺序指向它
+	if a.CoverPath == nil || *a.CoverPath != "A/z.mp3" {
+		t.Fatalf("coverPath 应为 A/z.mp3，实际 %v", a.CoverPath)
+	}
+}
+
 // TestScanExcludes 验证扫描边界：.trash、任意层级隐藏目录/文件、非音频扩展名、
 // 符号链接（含目录链接）都不进入结果；路径输出相对 root 的斜杠路径。
 func TestScanExcludes(t *testing.T) {
