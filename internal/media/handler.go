@@ -6,11 +6,11 @@ import (
 	"path/filepath"
 
 	"music-online-service/internal/httpx"
-	"music-online-service/internal/pathsafe"
+	"music-online-service/internal/roots"
 )
 
 // NewHandler 创建媒体路由处理器，注册（带 /api 前缀）：
-//   - GET /api/media/stream?path=R  流式播放 root 下的音频/视频文件，
+//   - GET /api/media/stream?path=R  流式播放 layout 中的音频/视频文件（存储根与只读库均可），
 //     支持 Range 断点续传（实现在 stream.go）；路径穿越 → 400；
 //     文件不存在 → 404；目录 → 400
 //   - GET /api/media/cover?path=R   内嵌封面图（实现在 tags.go）：经 tagger 解析
@@ -24,10 +24,12 @@ import (
 //     .vtt/.srt（.vtt 优先、大小写不敏感），统一输出 WebVTT；无字幕/无有效 cue → 404；
 //     路径穿越/目录 → 400，视频文件不存在 → 404
 //
+// 播放/封面/歌词/字幕都是只读操作：虚拟路径经 roots.Layout 解析后，只读库内的文件
+// 与存储根同口径放行（readOnly 标记不参与拒绝）。
 // 鉴权由装配方在 mux 外套 auth.RequireAuth（任务 12 统一组装），本包不做鉴权。
 // 注意：本包不可 import internal/files（files 的目录浏览引用本包类型，会成环），
-// 防穿越复用下沉后的唯一守门人 pathsafe.Resolve。
-func NewHandler(root string, tagger *CachedTagger) http.Handler {
+// 防穿越复用下沉后的唯一守门人 pathsafe.Resolve（由 roots.Layout.Resolve 调用）。
+func NewHandler(layout *roots.Layout, tagger *CachedTagger) http.Handler {
 	mux := http.NewServeMux()
 
 	// GET /api/media/stream：按 query path 流式播放单个文件
@@ -35,7 +37,7 @@ func NewHandler(root string, tagger *CachedTagger) http.Handler {
 		// 查询参数缺失或为空时 Get 返回 ""，Resolve 即解析为根目录（随后按目录拒绝）
 		rel := r.URL.Query().Get("path")
 
-		abs, err := pathsafe.Resolve(root, rel)
+		abs, _, err := layout.Resolve(rel)
 		if err != nil {
 			// 穿越路径/绝对路径属于客户端参数错误
 			httpx.WriteErr(w, http.StatusBadRequest, "路径非法")
@@ -56,7 +58,7 @@ func NewHandler(root string, tagger *CachedTagger) http.Handler {
 		}
 
 		rel := r.URL.Query().Get("path")
-		abs, err := pathsafe.Resolve(root, rel)
+		abs, _, err := layout.Resolve(rel)
 		if err != nil {
 			// 穿越路径/绝对路径属于客户端参数错误，与 stream 同口径
 			httpx.WriteErr(w, http.StatusBadRequest, "路径非法")
@@ -100,7 +102,7 @@ func NewHandler(root string, tagger *CachedTagger) http.Handler {
 	// GET /api/media/lyrics：同名 .lrc 优先，其次内嵌歌词；无歌词也为 200
 	mux.HandleFunc("GET /api/media/lyrics", func(w http.ResponseWriter, r *http.Request) {
 		rel := r.URL.Query().Get("path")
-		abs, err := pathsafe.Resolve(root, rel)
+		abs, _, err := layout.Resolve(rel)
 		if err != nil {
 			// 穿越路径/绝对路径属于客户端参数错误，与 stream/cover 同口径
 			httpx.WriteErr(w, http.StatusBadRequest, "路径非法")
@@ -137,7 +139,7 @@ func NewHandler(root string, tagger *CachedTagger) http.Handler {
 	// GET /api/media/subtitle：返回与视频同名外挂字幕的 WebVTT 内容
 	mux.HandleFunc("GET /api/media/subtitle", func(w http.ResponseWriter, r *http.Request) {
 		rel := r.URL.Query().Get("path")
-		abs, err := pathsafe.Resolve(root, rel)
+		abs, _, err := layout.Resolve(rel)
 		if err != nil {
 			// 穿越路径/绝对路径属于客户端参数错误，与 stream/cover/lyrics 同口径
 			httpx.WriteErr(w, http.StatusBadRequest, "路径非法")

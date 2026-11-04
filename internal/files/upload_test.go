@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"music-online-service/internal/roots"
 )
 
 // TestUploadCompleteNotifiesChange 验证 Complete 成功落位后才触发缓存失效通知：
@@ -150,7 +152,7 @@ func TestUploadMissingChunk(t *testing.T) {
 	}
 
 	// handler 层：complete 缺省字段回退 init 值，返回 200 {"path":"music/x.mp3"}
-	h := NewHandler(root, nilLookup, NewMutator(root), m)
+	h := NewHandler(roots.NewSingle(root), nilLookup, NewMutator(root), m)
 	rec := postJSON(h, "/api/upload/complete", fmt.Sprintf(`{"uploadId":%q}`, id))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("补传后 complete 应 200，实际 %d，body: %s", rec.Code, rec.Body.String())
@@ -218,7 +220,7 @@ func TestUploadTargetExists(t *testing.T) {
 	}
 
 	// handler 层：409，错误消息与契约钉死
-	h := NewHandler(root, nilLookup, NewMutator(root), m)
+	h := NewHandler(roots.NewSingle(root), nilLookup, NewMutator(root), m)
 	rec := postJSON(h, "/api/upload/complete", fmt.Sprintf(`{"uploadId":%q}`, id))
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("目标已存在应 409，实际 %d，body: %s", rec.Code, rec.Body.String())
@@ -273,7 +275,7 @@ func TestUploadUnknownID(t *testing.T) {
 	}
 
 	// handler 层：chunk 端点未知 id → 404
-	h := NewHandler(root, nilLookup, nil, m)
+	h := NewHandler(roots.NewSingle(root), nilLookup, nil, m)
 	req := httptest.NewRequest(http.MethodPost, "/api/upload/chunk?uploadId="+bad+"&index=0", strings.NewReader("X"))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -303,7 +305,7 @@ func TestUploadIntoTrashForbidden(t *testing.T) {
 	}
 
 	// handler 层：init path=".trash" → 403
-	h := NewHandler(root, nilLookup, nil, m)
+	h := NewHandler(roots.NewSingle(root), nilLookup, nil, m)
 	rec := postJSON(h, "/api/upload/init", `{"path":".trash","filename":"x.mp3","totalChunks":1}`)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("init path=.trash 应 403，实际 %d，body: %s", rec.Code, rec.Body.String())
@@ -392,7 +394,7 @@ func TestUploadTempNameCollision(t *testing.T) {
 func TestUploadHandlerEndToEnd(t *testing.T) {
 	root := t.TempDir()
 	cache := t.TempDir()
-	h := NewHandler(root, nilLookup, NewMutator(root), NewUploadManager(root, cache))
+	h := NewHandler(roots.NewSingle(root), nilLookup, NewMutator(root), NewUploadManager(root, cache))
 
 	// init：200 且响应含 uploadId 字段（契约字段名钉死）
 	rec := postJSON(h, "/api/upload/init", `{"path":"music","filename":"y.mp3","totalChunks":2}`)
@@ -442,7 +444,7 @@ func TestUploadStatus(t *testing.T) {
 	root := t.TempDir()
 	cache := t.TempDir()
 	m := NewUploadManager(root, cache)
-	h := NewHandler(root, nilLookup, nil, m)
+	h := NewHandler(roots.NewSingle(root), nilLookup, nil, m)
 
 	// 三片任务只写 0/2 号片：status 应准确报告缺 1 号
 	id, err := m.Init("music", "x.mp3", 3)
@@ -496,7 +498,7 @@ func TestUploadStatus(t *testing.T) {
 // 不泄露"形态非法"与"任务不存在"的差异。
 func TestUploadStatusUnknownID(t *testing.T) {
 	root := t.TempDir()
-	h := NewHandler(root, nilLookup, nil, NewUploadManager(root, t.TempDir()))
+	h := NewHandler(roots.NewSingle(root), nilLookup, nil, NewUploadManager(root, t.TempDir()))
 	bad := "0123456789abcdef0123456789abcdef" // 形态合法但不存在
 
 	for _, id := range []string{bad, "../evil", ""} {
@@ -519,7 +521,7 @@ func TestUploadCancel(t *testing.T) {
 	root := t.TempDir()
 	cache := t.TempDir()
 	m := NewUploadManager(root, cache)
-	h := NewHandler(root, nilLookup, nil, m)
+	h := NewHandler(roots.NewSingle(root), nilLookup, nil, m)
 
 	id, err := m.Init("music", "x.mp3", 2)
 	if err != nil {
@@ -564,7 +566,7 @@ func TestUploadChunkIndexOutOfRange(t *testing.T) {
 	root := t.TempDir()
 	cache := t.TempDir()
 	m := NewUploadManager(root, cache)
-	h := NewHandler(root, nilLookup, nil, m)
+	h := NewHandler(roots.NewSingle(root), nilLookup, nil, m)
 
 	id, err := m.Init("music", "x.mp3", 2)
 	if err != nil {
@@ -750,7 +752,7 @@ func TestUploadResumeAcrossManagerRestart(t *testing.T) {
 // 其余端点不受影响（对照一个 files 端点仍正常）。
 func TestUploadDisabled(t *testing.T) {
 	root := t.TempDir()
-	h := NewHandler(root, nilLookup, nil, nil)
+	h := NewHandler(roots.NewSingle(root), nilLookup, nil, nil)
 
 	if rec := postJSON(h, "/api/upload/init", `{"path":"m","filename":"x","totalChunks":1}`); rec.Code != http.StatusInternalServerError {
 		t.Errorf("uploads=nil 时 init 应 500，实际 %d", rec.Code)

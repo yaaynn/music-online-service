@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"music-online-service/internal/auth"
+	"music-online-service/internal/roots"
 )
 
 // mustWrite 是媒体流测试的布置辅助：在 root 下按相对路径 rel 创建文件并写入内容。
@@ -30,7 +31,7 @@ func TestStreamFull(t *testing.T) {
 	root := t.TempDir()
 	mustWrite(t, root, "a.mp3", "ABCDEFGH")
 
-	h := NewHandler(root, nil)
+	h := NewHandler(roots.NewSingle(root), nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/media/stream?path=a.mp3", nil)
 	rec := httptest.NewRecorder()
@@ -50,7 +51,7 @@ func TestStreamRange(t *testing.T) {
 	root := t.TempDir()
 	mustWrite(t, root, "a.mp3", "ABCDEFGH")
 
-	h := NewHandler(root, nil)
+	h := NewHandler(roots.NewSingle(root), nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/media/stream?path=a.mp3", nil)
 	req.Header.Set("Range", "bytes=2-5")
@@ -75,7 +76,7 @@ func TestStreamOpenEnded(t *testing.T) {
 	root := t.TempDir()
 	mustWrite(t, root, "a.mp3", "ABCDEFGH")
 
-	h := NewHandler(root, nil)
+	h := NewHandler(roots.NewSingle(root), nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/media/stream?path=a.mp3", nil)
 	req.Header.Set("Range", "bytes=6-")
@@ -96,7 +97,7 @@ func TestStreamRangeOutOfBounds(t *testing.T) {
 	root := t.TempDir()
 	mustWrite(t, root, "a.mp3", "ABCDEFGH")
 
-	h := NewHandler(root, nil)
+	h := NewHandler(roots.NewSingle(root), nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/media/stream?path=a.mp3", nil)
 	req.Header.Set("Range", "bytes=100-")
@@ -114,7 +115,7 @@ func TestStreamEscape(t *testing.T) {
 	root := t.TempDir()
 	mustWrite(t, root, "hello.txt", "hello")
 
-	h := NewHandler(root, nil)
+	h := NewHandler(roots.NewSingle(root), nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/media/stream?path=../x", nil)
 	rec := httptest.NewRecorder()
@@ -122,6 +123,28 @@ func TestStreamEscape(t *testing.T) {
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("穿越路径应返回 400，实际 %d，body: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestStreamReadOnlyLibrary 验证只读库内文件可经虚拟路径流式播放：
+// 第一段命中库名时解析到库物理根，播放属于只读操作，不做拦截。
+func TestStreamReadOnlyLibrary(t *testing.T) {
+	storage := t.TempDir()
+	lib := t.TempDir()
+	mustWrite(t, lib, "album/song.mp3", "ABCDEFGH")
+	layout := roots.New(storage, []roots.Library{{Name: "Music", Path: lib}})
+
+	h := NewHandler(layout, nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/media/stream?path=Music/album/song.mp3", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("只读库文件应可播放，实际 %d，body: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() != "ABCDEFGH" {
+		t.Errorf("播放内容应为库内文件内容，实际 %q", rec.Body.String())
 	}
 }
 
@@ -133,7 +156,7 @@ func TestStreamUnauthed(t *testing.T) {
 	mustWrite(t, root, "a.mp3", "ABCDEFGH")
 
 	// 与真实装配一致：整个 NewHandler 的 mux 外套 RequireAuth（任意测试密钥即可）
-	h := auth.RequireAuth("test-secret", NewHandler(root, nil))
+	h := auth.RequireAuth("test-secret", NewHandler(roots.NewSingle(root), nil))
 
 	req := httptest.NewRequest(http.MethodGet, "/api/media/stream?path=a.mp3", nil)
 	rec := httptest.NewRecorder()

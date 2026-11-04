@@ -12,6 +12,8 @@ import (
 	"unicode/utf16"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
+
+	"music-online-service/internal/roots"
 )
 
 // ---------- 歌词测试辅助 ----------
@@ -311,7 +313,7 @@ func TestLyricsEndpoint(t *testing.T) {
 	writeFileBytes(t, root, "song.lrc", []byte("[00:12.34]第一行\n[00:20.00]第二行\n"))
 	writeMP3(t, root, "bare.mp3", []byte("raw bytes"))
 
-	h := NewHandler(root, NewCachedTagger(t.TempDir()))
+	h := NewHandler(roots.NewSingle(root), NewCachedTagger(t.TempDir()))
 
 	req := httptest.NewRequest(http.MethodGet, "/api/media/lyrics?path=song.mp3", nil)
 	rec := httptest.NewRecorder()
@@ -354,7 +356,7 @@ func TestLyricsEndpointNilTagger(t *testing.T) {
 	writeMP3(t, root, "song.mp3", []byte("audio"))
 	writeFileBytes(t, root, "song.lrc", []byte("[00:02.00]文件"))
 
-	h := NewHandler(root, nil)
+	h := NewHandler(roots.NewSingle(root), nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/media/lyrics?path=song.mp3", nil)
 	rec := httptest.NewRecorder()
@@ -379,7 +381,7 @@ func TestLyricsEndpointErrors(t *testing.T) {
 		t.Fatalf("创建目录: %v", err)
 	}
 
-	h := NewHandler(root, NewCachedTagger(t.TempDir()))
+	h := NewHandler(roots.NewSingle(root), NewCachedTagger(t.TempDir()))
 
 	cases := []struct {
 		name string
@@ -417,7 +419,7 @@ func TestLyricsLRCUnreadable(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(lrc, 0o644) })
 
-	h := NewHandler(root, NewCachedTagger(t.TempDir()))
+	h := NewHandler(roots.NewSingle(root), NewCachedTagger(t.TempDir()))
 
 	req := httptest.NewRequest(http.MethodGet, "/api/media/lyrics?path=song.mp3", nil)
 	rec := httptest.NewRecorder()

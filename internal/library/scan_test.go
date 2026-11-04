@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"music-online-service/internal/media"
+	"music-online-service/internal/roots"
 )
 
 // ---------- 测试辅助 ----------
@@ -129,7 +130,7 @@ func TestScanAggregates(t *testing.T) {
 		// nolabel.aac 不在表中 → tagger 返回 nil，模拟解析失败
 	}}
 
-	res, err := Scan(root, tg)
+	res, err := Scan(roots.NewSingle(root), tg)
 	if err != nil {
 		t.Fatalf("Scan: %v", err)
 	}
@@ -224,7 +225,7 @@ func TestScanOrdersTracksByTrackNumber(t *testing.T) {
 		"m.mp3": {Title: "无序号", Artist: "歌手", Album: "专辑"},
 	}}
 
-	res, err := Scan(root, tg)
+	res, err := Scan(roots.NewSingle(root), tg)
 	if err != nil {
 		t.Fatalf("Scan: %v", err)
 	}
@@ -266,7 +267,7 @@ func TestScanExcludes(t *testing.T) {
 	}
 
 	tg := &mapTagger{tags: map[string]*media.MediaInfo{}}
-	res, err := Scan(root, tg)
+	res, err := Scan(roots.NewSingle(root), tg)
 	if err != nil {
 		t.Fatalf("Scan: %v", err)
 	}
@@ -299,7 +300,7 @@ func TestScanExcludes(t *testing.T) {
 
 // TestScanEmpty 验证空音乐库返回非 nil 的空数组（JSON 为 [] 而非 null）。
 func TestScanEmpty(t *testing.T) {
-	res, err := Scan(t.TempDir(), &mapTagger{})
+	res, err := Scan(roots.NewSingle(t.TempDir()), &mapTagger{})
 	if err != nil {
 		t.Fatalf("Scan: %v", err)
 	}
@@ -323,7 +324,7 @@ func TestScanMaxFiles(t *testing.T) {
 	writeFile(t, root, "b.mp3", []byte("2"))
 	writeFile(t, root, "c.mp3", []byte("3"))
 
-	s := newScanner(root, &mapTagger{})
+	s := newScanner(roots.NewSingle(root), &mapTagger{})
 	if s.maxFiles != defaultMaxFiles {
 		t.Fatalf("扫描器默认上限应为 defaultMaxFiles，实际 %d", s.maxFiles)
 	}
@@ -345,7 +346,7 @@ func TestScanConcurrencyLimit(t *testing.T) {
 	}
 
 	tg := &slowTagger{}
-	if _, err := Scan(root, tg); err != nil {
+	if _, err := Scan(roots.NewSingle(root), tg); err != nil {
 		t.Fatalf("Scan: %v", err)
 	}
 	// 每个候选音频都必须被解析一次，避免"未解析任何文件"让上限断言空过
@@ -368,7 +369,7 @@ func TestHandlerCache(t *testing.T) {
 	writeFile(t, root, "b.mp3", []byte("2"))
 
 	tg := &mapTagger{tags: map[string]*media.MediaInfo{}}
-	h := newHandler(root, tg)
+	h := newHandler(roots.NewSingle(root), tg)
 	// 注入可控时钟：TTL 边界必须可测，不能依赖真实 sleep
 	now := time.Unix(1700000000, 0)
 	h.scan.now = func() time.Time { return now }
@@ -431,7 +432,7 @@ func TestHandlerInvalidate(t *testing.T) {
 	writeFile(t, root, "a.mp3", []byte("1"))
 
 	tg := &mapTagger{tags: map[string]*media.MediaInfo{}}
-	h := newHandler(root, tg)
+	h := newHandler(roots.NewSingle(root), tg)
 	// 固定时钟：确保"缓存仍新鲜"是测试前提，而不是碰巧没到期
 	now := time.Unix(1700000000, 0)
 	h.scan.now = func() time.Time { return now }
@@ -473,7 +474,7 @@ func TestHandlerTooManyFiles(t *testing.T) {
 	writeFile(t, root, "b.mp3", []byte("2"))
 
 	// 通过内部扫描器的未导出字段构造小上限，避免真的创建 2 万个文件
-	h := newHandler(root, &mapTagger{})
+	h := newHandler(roots.NewSingle(root), &mapTagger{})
 	h.scan.maxFiles = 1
 
 	rec := httptest.NewRecorder()
@@ -493,7 +494,7 @@ func TestHandlerTooManyFiles(t *testing.T) {
 // TestHandlerScanError 验证根目录不可读时返回 500「扫描音乐库失败」。
 func TestHandlerScanError(t *testing.T) {
 	// 不存在的根目录：WalkDir 立即报错
-	h := newHandler(filepath.Join(t.TempDir(), "missing"), &mapTagger{})
+	h := newHandler(roots.NewSingle(filepath.Join(t.TempDir(), "missing")), &mapTagger{})
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/library", nil))
@@ -522,4 +523,87 @@ func getLibrary(t *testing.T, h http.Handler, target string) (*Result, int) {
 		t.Fatalf("响应 JSON 解析失败: %v，body: %s", err, rec.Body.String())
 	}
 	return &res, rec.Code
+}
+
+// TestScanReadOnlyLibraryMergesAlbums 验证多根扫描的核心语义：
+//   - 存储根与只读库中的同专辑歌曲合并到同一专辑分组；
+//   - 只读库曲目路径带 "<库名>/" 前缀（前端可直接用该虚拟路径播放/取封面）；
+//   - 歌手统计跨根累计。
+func TestScanReadOnlyLibraryMergesAlbums(t *testing.T) {
+	storage := t.TempDir()
+	lib := t.TempDir()
+	writeFile(t, storage, "专辑A/01.mp3", []byte("storage-track"))
+	writeFile(t, lib, "专辑A/02.mp3", []byte("library-track"))
+
+	layout := roots.New(storage, []roots.Library{{Name: "音乐库", Path: lib}})
+	tg := &mapTagger{tags: map[string]*media.MediaInfo{
+		"01.mp3": {Album: "专辑A", Artist: "歌手A", TrackNumber: 1},
+		"02.mp3": {Album: "专辑A", Artist: "歌手A", TrackNumber: 2},
+	}}
+
+	res, err := Scan(layout, tg)
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if res.TrackCount != 2 {
+		t.Fatalf("应扫描到 2 首曲目，实际 %d", res.TrackCount)
+	}
+
+	album := findAlbum(res, "专辑A")
+	if album == nil {
+		t.Fatalf("未找到跨根合并的专辑，实际结果: %+v", res.Albums)
+	}
+	want := []string{"专辑A/01.mp3", "音乐库/专辑A/02.mp3"}
+	got := albumTrackPaths(album)
+	if len(got) != len(want) {
+		t.Fatalf("专辑曲目数应为 %d，实际 %d: %v", len(want), len(got), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("第 %d 首路径应为 %q，实际 %q（完整: %v）", i, want[i], got[i], got)
+		}
+	}
+
+	// 歌手统计跨根累计
+	if len(res.Artists) != 1 || res.Artists[0].Artist != "歌手A" || res.Artists[0].TrackCount != 2 {
+		t.Errorf("歌手统计应跨根累计为 歌手A=2，实际: %+v", res.Artists)
+	}
+}
+
+// TestScanSkipsMissingLibrary 验证只读库物理根运行期消失时跳过该库，
+// 存储根扫描结果仍正常返回（不因外接盘未挂载而整次失败）。
+func TestScanSkipsMissingLibrary(t *testing.T) {
+	storage := t.TempDir()
+	writeFile(t, storage, "a.mp3", []byte("track"))
+
+	layout := roots.New(storage, []roots.Library{{
+		Name: "离线库",
+		Path: filepath.Join(t.TempDir(), "missing"),
+	}})
+
+	res, err := Scan(layout, &mapTagger{})
+	if err != nil {
+		t.Fatalf("只读库缺失不应导致扫描失败: %v", err)
+	}
+	if res.TrackCount != 1 {
+		t.Errorf("应只扫描到存储根的 1 首曲目，实际 %d", res.TrackCount)
+	}
+}
+
+// TestScanMaxFilesAcrossRoots 验证文件上限按全部扫描根累计：
+// 单根各自未超限、合计超限时同样返回 errTooManyFiles。
+func TestScanMaxFilesAcrossRoots(t *testing.T) {
+	storage := t.TempDir()
+	lib := t.TempDir()
+	writeFile(t, storage, "a.mp3", []byte("1"))
+	writeFile(t, lib, "b.mp3", []byte("2"))
+
+	layout := roots.New(storage, []roots.Library{{Name: "音乐库", Path: lib}})
+	s := newScanner(layout, nil)
+	s.maxFiles = 1 // 上限 1，但两个根各有一首 → 合计超限
+
+	_, err := s.scan()
+	if !errors.Is(err, errTooManyFiles) {
+		t.Fatalf("合计超限应返回 errTooManyFiles，实际: %v", err)
+	}
 }

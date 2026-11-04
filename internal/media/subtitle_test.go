@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
+
+	"music-online-service/internal/roots"
 )
 
 // ---------- SRT/VTT 转换单元测试 ----------
@@ -116,7 +118,7 @@ func TestDecodeTextBytes(t *testing.T) {
 func requestSubtitle(root, rel string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodGet, "/api/media/subtitle?path="+url.QueryEscape(rel), nil)
 	rec := httptest.NewRecorder()
-	NewHandler(root, nil).ServeHTTP(rec, req)
+	NewHandler(roots.NewSingle(root), nil).ServeHTTP(rec, req)
 	return rec
 }
 
@@ -229,7 +231,7 @@ func TestSubtitleHandlerHead(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodHead, "/api/media/subtitle?path=a.mp4", nil)
 	rec := httptest.NewRecorder()
-	NewHandler(root, nil).ServeHTTP(rec, req)
+	NewHandler(roots.NewSingle(root), nil).ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("HEAD 有字幕应返回 200，实际 %d", rec.Code)

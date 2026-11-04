@@ -88,8 +88,8 @@ async function handleDownload(e: MouseEvent<HTMLAnchorElement>, relPath: string)
 }
 
 // 操作列：trash 模式只显示"恢复"；files 模式按需渲染播放（仅音视频行）、下载（仅文件行）
-// 与重命名/移动/删除（仅在父组件传入对应回调时渲染）；行按钮的 aria-label 带条目名，
-// 避免与工具栏按钮或其他行的同名按钮在无障碍查询时混淆
+// 与重命名/移动/删除（仅在父组件传入对应回调时渲染）；只读库条目不渲染任何写操作按钮。
+// 行按钮的 aria-label 带条目名，避免与工具栏按钮或其他行的同名按钮在无障碍查询时混淆
 function renderActions(entry: Entry, relPath: string, mode: ListMode, handlers: {
   onPlay: OnPlay
   onRename?: (relPath: string) => void
@@ -129,17 +129,17 @@ function renderActions(entry: Entry, relPath: string, mode: ListMode, handlers: 
           下载
         </a>
       )}
-      {onRename && (
+      {!entry.readOnly && onRename && (
         <button type="button" className="entry-action" aria-label={`重命名 ${entry.name}`} onClick={() => onRename(relPath)}>
           重命名
         </button>
       )}
-      {onMove && (
+      {!entry.readOnly && onMove && (
         <button type="button" className="entry-action" aria-label={`移动 ${entry.name}`} onClick={() => onMove(relPath)}>
           移动
         </button>
       )}
-      {onDelete && (
+      {!entry.readOnly && onDelete && (
         <button type="button" className="entry-action" aria-label={`删除 ${entry.name}`} onClick={() => onDelete(relPath)}>
           删除
         </button>
@@ -201,15 +201,18 @@ export function EntryList({
           return (
             // 音频行附带 data-path，便于播放器相关测试定位
             <tr key={entry.name} data-path={isAudio(entry.name) ? relPath : undefined}>
-              {/* 复选框列：勾选状态由父组件持有（以相对路径为键），此处只上报变更 */}
+              {/* 复选框列：勾选状态由父组件持有（以相对路径为键），此处只上报变更；
+                  只读库条目不渲染复选框，避免被批量移动/删除选中 */}
               {onToggleSelect && (
                 <td className="entry-col-select">
-                  <input
-                    type="checkbox"
-                    aria-label={`选择 ${entry.name}`}
-                    checked={selected?.has(relPath) ?? false}
-                    onChange={(e) => onToggleSelect(relPath, e.target.checked)}
-                  />
+                  {!entry.readOnly && (
+                    <input
+                      type="checkbox"
+                      aria-label={`选择 ${entry.name}`}
+                      checked={selected?.has(relPath) ?? false}
+                      onChange={(e) => onToggleSelect(relPath, e.target.checked)}
+                    />
+                  )}
                 </td>
               )}
               <td className="entry-col-icon">

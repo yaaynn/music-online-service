@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"music-online-service/internal/auth"
+	"music-online-service/internal/roots"
 )
 
 // TestDownloadBytes 验证下载接口的基础行为：
@@ -18,7 +19,7 @@ func TestDownloadBytes(t *testing.T) {
 	mustWrite(t, root, "music/hello.txt", "hello")
 
 	// 仅测下载（只读），mutator 传 nil 即可
-	h := NewHandler(root, nilLookup, nil, nil)
+	h := NewHandler(roots.NewSingle(root), nilLookup, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/files/download?path=music/hello.txt", nil)
 	rec := httptest.NewRecorder()
@@ -36,7 +37,7 @@ func TestDownloadBytes(t *testing.T) {
 }
 
 // TestDownloadChineseName 验证 RFC 5987 形态的附件文件名：
-// 文件名 "歌 曲.mp3"（含中文与空格）→ 响应头含 "filename*=UTF-8''"，
+// 文件名 "歌 曲.mp3"（含中文与空格）→ 响应头含 "filename*=UTF-8”"，
 // 且其携带的文件名是 url.PathEscape 编码后的 URL 编码值：
 // RFC 5987 的 ext-value 只认 pct-encoded，"+" 在其中是普通字符而非空格，
 // 因此空格必须编码为 %20（PathEscape），浏览器才能还原出原文件名中的空格。
@@ -44,7 +45,7 @@ func TestDownloadChineseName(t *testing.T) {
 	root := t.TempDir()
 	mustWrite(t, root, "歌 曲.mp3", "song")
 
-	h := NewHandler(root, nilLookup, nil, nil)
+	h := NewHandler(roots.NewSingle(root), nilLookup, nil, nil)
 
 	// 查询串中的中文与空格需按 URL 编码传递，服务端 Query().Get 会解码回原名
 	req := httptest.NewRequest(http.MethodGet, "/api/files/download?path="+url.QueryEscape("歌 曲.mp3"), nil)
@@ -73,7 +74,7 @@ func TestDownloadEscape(t *testing.T) {
 	root := t.TempDir()
 	mustWrite(t, root, "hello.txt", "hello")
 
-	h := NewHandler(root, nilLookup, nil, nil)
+	h := NewHandler(roots.NewSingle(root), nilLookup, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/files/download?path=../x", nil)
 	rec := httptest.NewRecorder()
@@ -92,7 +93,7 @@ func TestDownloadUnauthed(t *testing.T) {
 	mustWrite(t, root, "hello.txt", "hello")
 
 	// 与真实装配一致：整个 NewHandler 的 mux 外套 RequireAuth（任意测试密钥即可）
-	h := auth.RequireAuth("test-secret", NewHandler(root, nilLookup, nil, nil))
+	h := auth.RequireAuth("test-secret", NewHandler(roots.NewSingle(root), nilLookup, nil, nil))
 
 	req := httptest.NewRequest(http.MethodGet, "/api/files/download?path=hello.txt", nil)
 	rec := httptest.NewRecorder()

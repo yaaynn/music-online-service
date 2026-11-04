@@ -4,8 +4,19 @@
 # HTTP 服务监听地址
 listen = ":8080"
 
-# 文件存储目录
+# 文件存储目录（唯一可写根：上传与新建/重命名/移动/删除仅在此目录内生效）
 storage_dir = "./storage"
+
+# 只读库（可选，可配置多个）：每个库以 name 挂载为文件树的顶层目录，
+# 支持浏览/播放/下载，但不接受上传与任何修改操作。
+# 名称必须是单个路径段且在忽略大小写时唯一；路径不得与 storage_dir 或其他库重叠。
+# [[libraries]]
+# name = "音乐库"
+# path = "/Volumes/Music"
+#
+# [[libraries]]
+# name = "归档"
+# path = "/Volumes/Archive"
 
 # 缓存目录
 cache_dir = "./cache"

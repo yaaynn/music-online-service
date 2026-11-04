@@ -27,8 +27,8 @@ export const server = setupServer(
     HttpResponse.json({ username: 'alice' })),
 
   // ===== 文件 =====
-  // 目录列表：默认空目录
-  http.get('*/api/files', () => HttpResponse.json([])),
+  // 目录列表：默认空目录（契约为 {entries, readOnly}）
+  http.get('*/api/files', () => HttpResponse.json({ entries: [], readOnly: false })),
   // 新建目录：默认成功
   http.post('*/api/files/mkdir', () => HttpResponse.json({})),
   // 重命名：默认返回新相对路径

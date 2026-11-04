@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"music-online-service/internal/roots"
 )
 
 // TestTrashPreservesPath 验证移入回收站的核心落位规则：
@@ -115,7 +117,7 @@ func TestTrashRejectsTrashSrc(t *testing.T) {
 	}
 
 	// Handler 层：已位于回收站内的路径 → 403
-	h := NewHandler(root, nilLookup, NewMutator(root), nil)
+	h := NewHandler(roots.NewSingle(root), nilLookup, NewMutator(root), nil)
 	rec := postJSON(h, "/api/files/trash", `{"paths":[".trash/a"]}`)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("回收站内路径 trash 应返回 403，实际 %d，body: %s", rec.Code, rec.Body.String())
@@ -128,7 +130,7 @@ func TestTrashRejectsTrashSrc(t *testing.T) {
 func TestTrashListRoot(t *testing.T) {
 	root := t.TempDir()
 	// 仅测浏览，不涉及变更操作，mutator 传 nil 即可
-	h := NewHandler(root, nilLookup, nil, nil)
+	h := NewHandler(roots.NewSingle(root), nilLookup, nil, nil)
 
 	// 场景一：.trash 尚不存在 → 200 []
 	req := httptest.NewRequest(http.MethodGet, "/api/trash?path=", nil)
@@ -232,7 +234,7 @@ func TestTrashRootForbiddenAsObject(t *testing.T) {
 	}
 
 	// Handler 层：move / rename / trash 三端点对回收站根（含大小写变体）一律 400
-	h := NewHandler(root, nilLookup, NewMutator(root), nil)
+	h := NewHandler(roots.NewSingle(root), nilLookup, NewMutator(root), nil)
 	cases := []struct{ name, path, body string }{
 		{name: "move src 为回收站根", path: "/api/files/move", body: `{"paths":[".trash"],"destDir":"m"}`},
 		{name: "rename 回收站根", path: "/api/files/rename", body: `{"path":".trash","newName":"t"}`},

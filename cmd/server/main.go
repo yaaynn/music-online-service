@@ -22,6 +22,7 @@ import (
 	"music-online-service/internal/library"
 	"music-online-service/internal/media"
 	"music-online-service/internal/playback"
+	"music-online-service/internal/roots"
 	"music-online-service/web"
 )
 
@@ -70,6 +71,24 @@ func run(configPath string) error {
 		return fmt.Errorf("创建缓存目录 %s: %w", cfg.CacheDir, err)
 	}
 
+	// 只读库装配：配置合法但物理路径暂不可用（外接盘未挂载等）时跳过并告警，
+	// 不阻止服务启动；其余库按配置顺序挂载为顶层虚拟目录。
+	libraries := make([]roots.Library, 0, len(cfg.Libraries))
+	for _, lib := range cfg.Libraries {
+		fi, err := os.Stat(lib.Path)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "只读库 %q（%s）不可用，已跳过: %v\n", lib.Name, lib.Path, err)
+			continue
+		}
+		if !fi.IsDir() {
+			fmt.Fprintf(os.Stderr, "只读库 %q 的路径 %s 不是目录，已跳过\n", lib.Name, lib.Path)
+			continue
+		}
+		libraries = append(libraries, lib)
+	}
+	// 文件树布局：storage 为唯一可写根，只读库以顶层虚拟目录挂载
+	layout := roots.New(cfg.StorageDir, libraries)
+
 	// 打开用户库（SQLite），进程退出前关闭
 	store, err := auth.OpenStore(cfg.DBPath)
 	if err != nil {
@@ -117,14 +136,14 @@ func run(configPath string) error {
 	}
 	uploadManager.StartCleanupLoop(time.Hour)
 	filesH := files.NewHandler(
-		cfg.StorageDir,
+		layout,
 		tagger.Lookup, // CachedTagger.Lookup 恰好满足 files.TagLookup 签名
 		fileMutator,
 		uploadManager,
 	)
-	mediaH := media.NewHandler(cfg.StorageDir, tagger)
+	mediaH := media.NewHandler(layout, tagger)
 	// 音乐库扫描：复用同一 tagger 的标签缓存，避免重复解析
-	libraryH := library.NewHandler(cfg.StorageDir, tagger)
+	libraryH := library.NewHandler(layout, tagger)
 	// 文件内容变化后立即让音乐库缓存失效：下次进入音乐库/收藏页即重新扫描，
 	// 不再依赖 60 秒缓存过期或手动点「刷新」（上传/改名/移动/删除/恢复均覆盖）
 	fileMutator.SetChangeNotifier(libraryH.Invalidate)

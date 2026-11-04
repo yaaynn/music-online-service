@@ -7,22 +7,23 @@ import (
 	"time"
 
 	"music-online-service/internal/httpx"
+	"music-online-service/internal/roots"
 )
 
 // NewHandler 创建音乐库路由处理器，注册：
-//   - GET /api/library          返回音乐库扫描与聚合结果；
+//   - GET /api/library          返回音乐库扫描与聚合结果（存储根 + 全部只读库）；
 //     refresh=1 强制重扫，其余取值（含缺省）命中 60 秒进程内缓存
 //
 // 返回 *Handler 以便装配方在文件变化时调用 Invalidate 立即失效缓存。
 // 鉴权由装配方统一处理：main.go 已把本处理器挂到受保护子 mux，
 // 全局 auth.RequireAuth 中间件（/api/ 前缀）已生效，本包不重复鉴权。
-func NewHandler(root string, tagger TagLookup) *Handler {
-	return newHandler(root, tagger)
+func NewHandler(layout *roots.Layout, tagger TagLookup) *Handler {
+	return newHandler(layout, tagger)
 }
 
 // newHandler 构造处理器实例（测试可直接访问未导出字段）。
-func newHandler(root string, tagger TagLookup) *Handler {
-	return &Handler{scan: newScanner(root, tagger)}
+func newHandler(layout *roots.Layout, tagger TagLookup) *Handler {
+	return &Handler{scan: newScanner(layout, tagger)}
 }
 
 // Handler 是 GET /api/library 的实现：

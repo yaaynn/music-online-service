@@ -9,24 +9,27 @@ import (
 	"path/filepath"
 
 	"music-online-service/internal/httpx"
+	"music-online-service/internal/roots"
 )
 
 // newDownloadHandler 返回 GET /api/files/download 的处理器：
-// 按查询参数 path 下载 root 下的单个文件。规则：
-//   - 防穿越复用唯一守门人 Resolve：绝对路径/越出根目录的 rel 一律 400；
+// 按查询参数 path 下载 layout 中的单个文件（存储根与只读库均可下载）。规则：
+//   - 防穿越复用唯一守门人（经 roots.Layout.Resolve 调 pathsafe）：
+//     绝对路径/越出对应根目录的 rel 一律 400；
 //   - 文件不存在 → 404；其余 Stat/Open 失败（权限等）→ 500；
 //   - 目录不可作为下载对象 → 400；
 //   - 响应头按 RFC 5987 形态设置附件下载：
-//     Content-Disposition: attachment; filename*=UTF-8''<url.PathEscape(文件名)>
+//     Content-Disposition: attachment; filename*=UTF-8”<url.PathEscape(文件名)>
 //     保证中文/空格等非 ASCII 文件名在浏览器端正确还原。
 //   - 响应体经 http.ServeContent 输出：按扩展名补全 Content-Type，
 //     并天然支持 Range 断点续传与 If-Modified-Since 条件请求。
-func newDownloadHandler(root string) http.Handler {
+func newDownloadHandler(layout *roots.Layout) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// 查询参数缺失或为空时 Get 返回 ""，Resolve 即解析为根目录（随后按目录拒绝）
 		rel := r.URL.Query().Get("path")
 
-		abs, err := Resolve(root, rel)
+		// 下载是只读操作：只读库内的文件同样允许（readOnly 标记不参与拒绝）
+		abs, _, err := layout.Resolve(rel)
 		if err != nil {
 			// 穿越路径/绝对路径属于客户端参数错误
 			httpx.WriteErr(w, http.StatusBadRequest, "路径非法")

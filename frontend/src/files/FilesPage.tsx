@@ -46,6 +46,8 @@ export function FilesPage() {
   const { play, playing, toggle, relocatePaths } = usePlayer()
   // 当前目录条目列表（null 表示加载中）与错误消息
   const [entries, setEntries] = useState<Entry[] | null>(null)
+  // 当前目录是否位于只读库：为 true 时隐藏新建/上传/移动/删除等写操作
+  const [readOnly, setReadOnly] = useState(false)
   const [error, setError] = useState('')
   // 正在播放的视频曲目（null 表示模态关闭）
   const [videoTrack, setVideoTrack] = useState<Track | null>(null)
@@ -64,10 +66,15 @@ export function FilesPage() {
     // 标记组件卸载或路径变化后，迟到的响应不再写入状态
     let cancelled = false
     setEntries(null)
+    // 加载期间先按可写处理并清空错误；响应返回后再以 readOnly 标记覆盖，
+    // 工具栏按钮同时受 entries !== null 约束，加载中不可触发写操作
+    setReadOnly(false)
     setError('')
     listFiles(path)
-      .then((list) => {
-        if (!cancelled) setEntries(list)
+      .then((res) => {
+        if (cancelled) return
+        setEntries(res.entries)
+        setReadOnly(res.readOnly)
       })
       .catch((e: unknown) => {
         if (cancelled) return
@@ -180,13 +187,19 @@ export function FilesPage() {
           )
         })}
       </nav>
-      {/* 工具栏："新建文件夹"与"上传"常驻；勾选条目后（多选模式）追加"移动/删除" */}
+      {/* 工具栏："新建文件夹"与"上传"仅在可写目录渲染；勾选条目后（多选模式）追加"移动/删除" */}
       <div className="files-toolbar">
-        <button type="button" className="btn-toolbar" onClick={openNewFolder}>
-          新建文件夹
-        </button>
-        {/* 上传入口：选择文件分片上传到当前目录，全部处理完后刷新列表 */}
-        <UploadButton currentPath={path} onUploaded={() => setRefresh((r) => r + 1)} />
+        {/* 写入口仅在目录数据就绪且位于可写存储根时渲染：
+            加载中不可触发，"只读库"内隐藏新建文件夹与上传 */}
+        {entries !== null && !readOnly && (
+          <>
+            <button type="button" className="btn-toolbar" onClick={openNewFolder}>
+              新建文件夹
+            </button>
+            {/* 上传入口：选择文件分片上传到当前目录，全部处理完后刷新列表 */}
+            <UploadButton currentPath={path} onUploaded={() => setRefresh((r) => r + 1)} />
+          </>
+        )}
         {selected.size > 0 && (
           <>
             {/* 展开集合为数组：Set 保持勾选顺序，即请求体中 paths 的顺序 */}

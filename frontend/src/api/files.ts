@@ -13,13 +13,22 @@ export interface MediaInfo {
 }
 
 // 目录条目：name 为当前目录下的名称；size 单位字节；modTime 为 RFC3339 时间；
-// media 仅音频有（无标签时为零值对象），目录为 null
+// media 仅音频有（无标签时为零值对象），目录为 null；
+// readOnly 表示条目位于只读库（只读库不允许上传/新建/改名/移动/删除）
 export interface Entry {
   name: string
   isDir: boolean
   size: number
   modTime: string
   media: MediaInfo | null
+  readOnly: boolean
+}
+
+// 目录列表结果：entries 为条目数组；readOnly 标记当前目录是否位于只读库，
+// 前端据此隐藏"新建文件夹/上传"等写操作
+export interface FileList {
+  entries: Entry[]
+  readOnly: boolean
 }
 
 // 移动操作的单项结果（任务 4 的移动/移入回收站功能使用，此处先行统一定义）
@@ -30,10 +39,11 @@ export interface MoveResult {
   error?: string     // 失败时的中文原因
 }
 
-// 列出目录内容：path 为相对路径，'' 表示根目录（此时请求不带 query）
-export function listFiles(path: string): Promise<Entry[]> {
+// 列出目录内容：path 为相对路径，'' 表示根目录（此时请求不带 query）。
+// 返回 {entries, readOnly}：存储根/可写目录 readOnly=false，只读库内为 true
+export function listFiles(path: string): Promise<FileList> {
   const query = path === '' ? '' : `?path=${encodeURIComponent(path)}`
-  return api<Entry[]>(`/api/files${query}`)
+  return api<FileList>(`/api/files${query}`)
 }
 
 // 下载地址：相对路径经编码后拼入 query，交给浏览器直接下载

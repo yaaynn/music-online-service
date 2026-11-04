@@ -6,12 +6,16 @@ package config
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/BurntSushi/toml"
+
+	"music-online-service/internal/roots"
 )
 
 // secretFileName 是 JWT 密钥文件的文件名，存放在数据库文件所在目录下。
@@ -27,6 +31,9 @@ type Config struct {
 	RefreshTTLHours int    `toml:"refresh_ttl_hours"` // 刷新令牌有效期（小时），默认 1440（60 天）
 	UploadTTLHours  int    `toml:"upload_ttl_hours"`  // 上传会话空闲有效期（小时），默认 24
 	JWTSecret       string `toml:"jwt_secret"`        // JWT 签名密钥，为空时自动生成
+	// 只读库列表：每项以 [[libraries]] 配置，挂载为文件树的顶层虚拟目录。
+	// storage_dir 是唯一可写根，只读库不接受上传与任何变更操作。
+	Libraries []roots.Library `toml:"libraries"`
 }
 
 // Load 从 path 读取 TOML 配置文件，为空字段补齐默认值。
@@ -59,6 +66,12 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.UploadTTLHours == 0 {
 		cfg.UploadTTLHours = 24
+	}
+
+	// 只读库配置校验：名称合法性/唯一性、路径互不重叠、不与存储根重叠，
+	// 且不得与存储根已有顶层条目重名（否则同一虚拟名字会同时指向两处）。
+	if err := validateLibraries(cfg.StorageDir, cfg.Libraries); err != nil {
+		return nil, err
 	}
 
 	// 密钥为空时，读取或生成密钥文件
@@ -108,4 +121,106 @@ func loadOrCreateSecret(dir string) (string, error) {
 	}
 
 	return secret, nil
+}
+
+// validateLibraries 校验只读库配置，规则（与计划一致）：
+//   - 名称是单个路径段：非空、不含分隔符、不是 "."/".."，且不与 ".trash" 冲突；
+//   - 名称在忽略大小写时唯一，且不与存储根已有顶层条目重名（同一虚拟名会指向两处）；
+//   - 路径非空，且彼此、与存储根均不得重叠（相等或祖先/后代关系）。
+//
+// 存储根尚不存在时视为没有顶层条目（服务启动时会先创建存储根）；
+// 其余读取存储根失败（权限等）直接报错，避免在未知布局上启动。
+func validateLibraries(storageDir string, libs []roots.Library) error {
+	// 未配置只读库时无需任何校验，也不触碰磁盘
+	if len(libs) == 0 {
+		return nil
+	}
+
+	absStorage, err := filepath.Abs(storageDir)
+	if err != nil {
+		return fmt.Errorf("解析存储目录 %q: %w", storageDir, err)
+	}
+
+	// 收集存储根已有顶层条目名（不存在视为空目录）；用于挂载名冲突检测
+	var topLevel []string
+	if entries, err := os.ReadDir(absStorage); err == nil {
+		topLevel = make([]string, 0, len(entries))
+		for _, e := range entries {
+			topLevel = append(topLevel, e.Name())
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("读取存储目录 %q: %w", absStorage, err)
+	}
+
+	seenNames := make(map[string]bool, len(libs)) // 已占用的挂载名（小写）
+	seenPaths := make([]string, 0, len(libs))     // 已校验的库绝对路径
+	for i, lib := range libs {
+		if err := validateLibraryName(lib.Name); err != nil {
+			return fmt.Errorf("libraries[%d] %v", i, err)
+		}
+
+		// 名称忽略大小写唯一：macOS 大小写不敏感文件系统下 "Music"/"music" 是同一虚拟名
+		key := strings.ToLower(lib.Name)
+		if seenNames[key] {
+			return fmt.Errorf("libraries[%d] 名称 %q 与前面的只读库重复", i, lib.Name)
+		}
+		seenNames[key] = true
+
+		// 与存储根已有顶层条目重名：浏览时同一名字无法同时指向存储与只读库
+		for _, name := range topLevel {
+			if strings.EqualFold(name, lib.Name) {
+				return fmt.Errorf("libraries[%d] 名称 %q 与存储目录中的同名条目冲突", i, lib.Name)
+			}
+		}
+
+		// 物理路径必填
+		if strings.TrimSpace(lib.Path) == "" {
+			return fmt.Errorf("libraries[%d] %q 的 path 不能为空", i, lib.Name)
+		}
+		absPath, err := filepath.Abs(lib.Path)
+		if err != nil {
+			return fmt.Errorf("libraries[%d] 解析路径 %q: %w", i, lib.Path, err)
+		}
+
+		// 与存储根重叠：同一物理目录出现两次会破坏「可写/只读」边界
+		if pathsOverlap(absStorage, absPath) {
+			return fmt.Errorf("libraries[%d] 路径 %q 与存储目录 %q 重叠", i, lib.Path, storageDir)
+		}
+
+		// 与前面已校验的库路径重叠：嵌套挂载会让同一文件出现在两个虚拟路径下
+		for j, prev := range seenPaths {
+			if pathsOverlap(prev, absPath) {
+				return fmt.Errorf("libraries[%d] 路径 %q 与 libraries[%d] 的路径重叠", i, lib.Path, j)
+			}
+		}
+		seenPaths = append(seenPaths, absPath)
+	}
+
+	return nil
+}
+
+// validateLibraryName 校验只读库挂载名是单个合法路径段。
+func validateLibraryName(name string) error {
+	switch {
+	case strings.TrimSpace(name) == "":
+		return fmt.Errorf("名称不能为空")
+	case name == "." || name == "..":
+		return fmt.Errorf("名称 %q 不能是目录引用名", name)
+	case strings.ContainsAny(name, `/\`):
+		return fmt.Errorf("名称 %q 不能包含路径分隔符", name)
+	case strings.EqualFold(name, ".trash"):
+		return fmt.Errorf("名称 %q 与回收站保留目录名冲突", name)
+	default:
+		return nil
+	}
+}
+
+// pathsOverlap 判断两个绝对路径是否相等或存在祖先/后代关系。
+// 用 path+分隔符做前缀比较，避免 "/a" 与 "/ab" 这类仅字符串前缀相似被误判。
+func pathsOverlap(a, b string) bool {
+	if a == b {
+		return true
+	}
+	sep := string(filepath.Separator)
+	return strings.HasPrefix(a, b+sep) || strings.HasPrefix(b, a+sep)
 }

@@ -21,7 +21,7 @@ beforeEach(() => {
 
 // 构造普通文件条目（media 置 null，大小 1 字节）
 function fileEntry(name: string): Entry {
-  return { name, isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z', media: null }
+  return { name, isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z', media: null, readOnly: false }
 }
 
 describe('上传按钮', () => {

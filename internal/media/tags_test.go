@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf16"
+
+	"music-online-service/internal/roots"
 )
 
 // ---------- 测试辅助：手工构造最小 ID3v2.3 MP3 字节 ----------
@@ -214,7 +216,7 @@ func TestCoverEndpoint(t *testing.T) {
 	writeMP3(t, root, "song.mp3", buildID3v23MP3("标题X", "歌手Y", "专辑Z"))
 	writeMP3(t, root, "bare.mp3", []byte("no tags here"))
 
-	h := NewHandler(root, NewCachedTagger(cacheDir))
+	h := NewHandler(roots.NewSingle(root), NewCachedTagger(cacheDir))
 
 	// 有封面：端点内部触发解析落盘后应返回封面图
 	req := httptest.NewRequest(http.MethodGet, "/api/media/cover?path=song.mp3", nil)
@@ -247,7 +249,7 @@ func TestCoverNilTagger(t *testing.T) {
 	root := t.TempDir()
 	writeMP3(t, root, "song.mp3", buildID3v23MP3("标题X", "歌手Y", "专辑Z"))
 
-	h := NewHandler(root, nil)
+	h := NewHandler(roots.NewSingle(root), nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/media/cover?path=song.mp3", nil)
 	rec := httptest.NewRecorder()

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -148,5 +149,162 @@ func TestLoadCustomValues(t *testing.T) {
 	// 显式提供密钥时不应生成密钥文件
 	if _, err := os.Stat(filepath.Join(tmpDir, "jwt_secret")); !os.IsNotExist(err) {
 		t.Errorf("显式提供 jwt_secret 时不应生成密钥文件，stat err: %v", err)
+	}
+}
+
+// TestLoadLibraries 验证 [[libraries]] 数组正确解析为只读库列表，
+// 且合法的多库配置可以正常加载。
+func TestLoadLibraries(t *testing.T) {
+	tmpDir := t.TempDir()
+	storage := filepath.Join(tmpDir, "storage")
+	libA := filepath.Join(tmpDir, "lib-a")
+	libB := filepath.Join(tmpDir, "lib-b")
+	for _, dir := range []string{storage, libA, libB} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatalf("创建测试目录 %q: %v", dir, err)
+		}
+	}
+
+	path := filepath.Join(tmpDir, "config.toml")
+	content := fmt.Sprintf(`storage_dir = %q
+db_path = %q
+jwt_secret = "preset-secret"
+
+[[libraries]]
+name = "音乐库"
+path = %q
+
+[[libraries]]
+name = "归档"
+path = %q
+`, storage, filepath.Join(tmpDir, "users.db"), libA, libB)
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatalf("写入配置文件失败: %v", err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("合法的只读库配置不应报错: %v", err)
+	}
+	if len(cfg.Libraries) != 2 {
+		t.Fatalf("应解析出 2 个只读库，实际 %d: %+v", len(cfg.Libraries), cfg.Libraries)
+	}
+	if cfg.Libraries[0].Name != "音乐库" || cfg.Libraries[0].Path != libA {
+		t.Errorf("第一个只读库解析错误: %+v", cfg.Libraries[0])
+	}
+	if cfg.Libraries[1].Name != "归档" || cfg.Libraries[1].Path != libB {
+		t.Errorf("第二个只读库解析错误: %+v", cfg.Libraries[1])
+	}
+}
+
+// TestLoadRejectsInvalidLibraries 验证只读库配置的校验规则：
+// 名称非法/重复/与存储顶层条目重名、路径为空/与存储根或彼此重叠时拒绝加载；
+// 物理路径暂不存在不视为配置错误（启动时跳过即可）。
+func TestLoadRejectsInvalidLibraries(t *testing.T) {
+	tmpDir := t.TempDir()
+	storage := filepath.Join(tmpDir, "storage")
+	// 存储根已存在同名条目：用于验证挂载名冲突
+	if err := os.MkdirAll(filepath.Join(storage, "Music"), 0755); err != nil {
+		t.Fatalf("创建存储目录: %v", err)
+	}
+	libA := filepath.Join(tmpDir, "lib-a")
+	libB := filepath.Join(tmpDir, "lib-b")
+	nested := filepath.Join(libA, "nested")
+	for _, dir := range []string{libA, libB, nested} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatalf("创建测试目录 %q: %v", dir, err)
+		}
+	}
+
+	// 公共配置头：固定存储根、数据库与密钥，避免生成密钥文件
+	base := fmt.Sprintf("storage_dir = %q\ndb_path = %q\njwt_secret = \"preset-secret\"\n",
+		storage, filepath.Join(tmpDir, "users.db"))
+
+	cases := []struct {
+		name    string
+		libs    string // 追加在公共配置头之后的 [[libraries]] 片段
+		wantErr bool
+	}{
+		{
+			name: "两个合法库",
+			libs: fmt.Sprintf("[[libraries]]\nname = \"音乐库\"\npath = %q\n[[libraries]]\nname = \"归档\"\npath = %q\n", libA, libB),
+		},
+		{
+			name:    "名称为空",
+			libs:    fmt.Sprintf("[[libraries]]\nname = \"\"\npath = %q\n", libA),
+			wantErr: true,
+		},
+		{
+			name:    "名称含路径分隔符",
+			libs:    fmt.Sprintf("[[libraries]]\nname = \"a/b\"\npath = %q\n", libA),
+			wantErr: true,
+		},
+		{
+			name:    "名称为点",
+			libs:    fmt.Sprintf("[[libraries]]\nname = \".\"\npath = %q\n", libA),
+			wantErr: true,
+		},
+		{
+			name:    "名称命中回收站保留名",
+			libs:    fmt.Sprintf("[[libraries]]\nname = \".trash\"\npath = %q\n", libA),
+			wantErr: true,
+		},
+		{
+			name:    "名称忽略大小写重复",
+			libs:    fmt.Sprintf("[[libraries]]\nname = \"Music\"\npath = %q\n[[libraries]]\nname = \"music\"\npath = %q\n", libA, libB),
+			wantErr: true,
+		},
+		{
+			name:    "路径为空",
+			libs:    "[[libraries]]\nname = \"音乐库\"\npath = \"\"\n",
+			wantErr: true,
+		},
+		{
+			name:    "路径与存储根相同",
+			libs:    fmt.Sprintf("[[libraries]]\nname = \"音乐库\"\npath = %q\n", storage),
+			wantErr: true,
+		},
+		{
+			name:    "路径位于存储根内",
+			libs:    fmt.Sprintf("[[libraries]]\nname = \"音乐库\"\npath = %q\n", filepath.Join(storage, "sub")),
+			wantErr: true,
+		},
+		{
+			name:    "路径是存储根的祖先",
+			libs:    fmt.Sprintf("[[libraries]]\nname = \"音乐库\"\npath = %q\n", tmpDir),
+			wantErr: true,
+		},
+		{
+			name:    "库路径彼此嵌套",
+			libs:    fmt.Sprintf("[[libraries]]\nname = \"音乐库\"\npath = %q\n[[libraries]]\nname = \"归档\"\npath = %q\n", libA, nested),
+			wantErr: true,
+		},
+		{
+			name:    "名称与存储顶层条目冲突",
+			libs:    fmt.Sprintf("[[libraries]]\nname = \"Music\"\npath = %q\n", libA),
+			wantErr: true,
+		},
+		{
+			name: "物理路径暂不存在允许加载",
+			libs: fmt.Sprintf("[[libraries]]\nname = \"归档\"\npath = %q\n", filepath.Join(tmpDir, "not-created")),
+		},
+	}
+
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// 每个用例独立配置文件，避免用例间相互影响
+			path := filepath.Join(tmpDir, fmt.Sprintf("case-%d.toml", i))
+			if err := os.WriteFile(path, []byte(base+tc.libs), 0644); err != nil {
+				t.Fatalf("写入配置文件失败: %v", err)
+			}
+
+			_, err := Load(path)
+			if tc.wantErr && err == nil {
+				t.Fatalf("配置应被拒绝，实际加载成功")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("配置应被接受，实际报错: %v", err)
+			}
+		})
 	}
 }

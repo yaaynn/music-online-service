@@ -46,7 +46,7 @@ function ProbeFilesChanged() {
 
 // 构造回收站文件条目（media 置 null，大小 1 字节）
 function trashEntry(name: string): Entry {
-  return { name, isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z', media: null }
+  return { name, isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z', media: null, readOnly: false }
 }
 
 // 覆盖回收站列表接口为固定条目，同时收集每次请求的 path

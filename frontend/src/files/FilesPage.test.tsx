@@ -46,6 +46,12 @@ function ProbeFilesChanged() {
   return null
 }
 
+// 构造目录列表响应：后端契约为 {entries, readOnly}；
+// readOnly 默认 false（可写目录），只读库用例显式传 true
+function fileList(entries: unknown[], readOnly = false) {
+  return HttpResponse.json({ entries, readOnly })
+}
+
 // 覆盖目录列表接口，同时收集每次请求的两组信息（供 URL 同步与编码契约断言）：
 // - paths：searchParams 自动百分号解码后的语义路径值
 // - urls：request.url 序列化出的原始完整 URL，query 保留 percent 编码形态
@@ -56,7 +62,7 @@ function trackListRequests(): { paths: string[]; urls: string[] } {
     http.get('*/api/files', ({ request }) => {
       paths.push(new URL(request.url).searchParams.get('path') ?? '')
       urls.push(request.url)
-      return HttpResponse.json([])
+      return fileList([])
     }),
   )
   return { paths, urls }
@@ -67,7 +73,7 @@ describe('目录浏览页', () => {
     // 返回一个目录 + 一个带完整标签的音频
     server.use(
       http.get('*/api/files', () =>
-        HttpResponse.json([
+        fileList([
           { name: 'music', isDir: true, size: 0, modTime: '2026-01-01T00:00:00Z', media: null },
           {
             name: 'a.mp3',
@@ -126,7 +132,7 @@ describe('目录浏览页', () => {
     // 文件名含引号、空格与前导点：应原样渲染且页面无异常
     server.use(
       http.get('*/api/files', () =>
-        HttpResponse.json([
+        fileList([
           {
             name: '歌 "曲".mp3',
             isDir: false,
@@ -201,8 +207,8 @@ describe('目录浏览页', () => {
       http.get('*/api/files', ({ request }) => {
         const path = new URL(request.url).searchParams.get('path') ?? ''
         paths.push(path)
-        return HttpResponse.json(path === ''
-          ? [{ name: 'a#b?c%d', isDir: true, size: 0, modTime: '2026-01-01T00:00:00Z', media: null }]
+        return fileList(path === ''
+          ? [{ name: 'a#b?c%d', isDir: true, size: 0, modTime: '2026-01-01T00:00:00Z', media: null, readOnly: false }]
           : [])
       }),
     )
@@ -222,7 +228,7 @@ describe('目录浏览页 · 播放接入', () => {
     // 目录内有：音频、无关文件（txt）、另一音频 —— 播放应把全部音频按目录顺序入队（排除 txt）
     server.use(
       http.get('*/api/files', () =>
-        HttpResponse.json([
+        fileList([
           { name: 'a.mp3', isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z',
             media: { title: 'A', artist: '', album: '', hasCover: false, duration: 0 } },
           { name: 'note.txt', isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z', media: null },
@@ -244,7 +250,7 @@ describe('目录浏览页 · 播放接入', () => {
   it('TestClickVideoOpensModal', async () => {
     server.use(
       http.get('*/api/files', () =>
-        HttpResponse.json([
+        fileList([
           { name: 'b.mp4', isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z', media: null },
         ])),
     )
@@ -266,7 +272,7 @@ describe('目录浏览页 · 播放接入', () => {
     // 视频文件已被删除或移动：HEAD 探测返回 404
     server.use(
       http.get('*/api/files', () =>
-        HttpResponse.json([
+        fileList([
           { name: 'b.mp4', isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z', media: null },
         ])),
       http.head('*/api/media/stream', () => new HttpResponse(null, { status: 404 })),
@@ -292,7 +298,7 @@ describe('目录浏览页 · 播放接入', () => {
     // HEAD 探测默认返回 200（文件存在）：按格式不支持处理，沿用下载兜底
     server.use(
       http.get('*/api/files', () =>
-        HttpResponse.json([
+        fileList([
           { name: 'b.mp4', isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z', media: null },
         ])),
     )
@@ -313,7 +319,7 @@ describe('目录浏览页 · 播放接入', () => {
     // 目录内同时有音频与视频：音频播放中点视频"播放"必须先暂停音频，避免两路声音叠加
     server.use(
       http.get('*/api/files', () =>
-        HttpResponse.json([
+        fileList([
           { name: 'a.mp3', isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z',
             media: { title: 'A', artist: '', album: '', hasCover: false, duration: 0 } },
           { name: 'b.mp4', isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z', media: null },
@@ -344,7 +350,7 @@ describe('目录浏览页 · 播放接入', () => {
 describe('目录浏览页 · 文件操作', () => {
   // 构造普通文件条目（media 置 null，大小 1 字节）
   function fileEntry(name: string): Entry {
-    return { name, isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z', media: null }
+    return { name, isDir: false, size: 1, modTime: '2026-01-01T00:00:00Z', media: null, readOnly: false }
   }
 
   // 覆盖目录列表接口为固定条目，同时收集每次请求的 path
@@ -354,7 +360,7 @@ describe('目录浏览页 · 文件操作', () => {
     server.use(
       http.get('*/api/files', ({ request }) => {
         paths.push(new URL(request.url).searchParams.get('path') ?? '')
-        return HttpResponse.json(entries)
+        return fileList(entries)
       }),
     )
     return { paths }
@@ -392,6 +398,8 @@ describe('目录浏览页 · 文件操作', () => {
         HttpResponse.json({ error: '目录已存在' }, { status: 409 })),
     )
     renderFilesPage('/files/a')
+    // 等列表加载完成（工具栏写入口在加载完成后才渲染）
+    expect(await screen.findByText('空目录')).toBeInTheDocument()
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: '新建文件夹' }))
     await user.type(screen.getByLabelText('目录名'), '新目录')
@@ -403,10 +411,13 @@ describe('目录浏览页 · 文件操作', () => {
 
   it('TestDialogNetworkErrorShowsChinese', async () => {
     // 对话框内的接口失败同样走统一中文兜底：断网时不得显示英文 "Failed to fetch"
+    renderFilesPage('/files')
+    // 先等目录列表正常加载（工具栏写入口在加载完成后才渲染）
+    expect(await screen.findByText('空目录')).toBeInTheDocument()
+    // 列表加载后再让后续 fetch 全部断网，模拟对话框提交时网络中断
     const fetchSpy = vi.spyOn(globalThis, 'fetch')
       .mockRejectedValue(new TypeError('Failed to fetch'))
     try {
-      renderFilesPage('/files')
       const user = userEvent.setup()
       await user.click(screen.getByRole('button', { name: '新建文件夹' }))
       await user.type(screen.getByLabelText('目录名'), 'x')
@@ -614,6 +625,62 @@ describe('目录浏览页 · 文件操作', () => {
     await waitFor(() => expect(paths).toEqual(['a', 'a']))
     await new Promise((resolve) => setTimeout(resolve, 400))
     expect(filesChangedCount).toBe(0)
+  })
+
+  it('TestReadOnlyLibraryHidesWriteActions', async () => {
+    // 只读库目录：响应 readOnly=true，工具栏写入口与行内写操作全部隐藏，
+    // 但播放/下载等只读操作仍然可用
+    server.use(
+      http.get('*/api/files', () =>
+        fileList([
+          {
+            name: 'song.mp3',
+            isDir: false,
+            size: 3,
+            modTime: '2026-01-01T00:00:00Z',
+            media: { title: '歌曲', artist: '', album: '', hasCover: false, duration: 0 },
+            readOnly: true,
+          },
+        ], true)),
+    )
+    renderFilesPage('/files/Music')
+
+    expect(await screen.findByText('song.mp3')).toBeInTheDocument()
+    // 工具栏：只读库不渲染新建文件夹与上传
+    expect(screen.queryByRole('button', { name: '新建文件夹' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '上传' })).not.toBeInTheDocument()
+    // 行内：不渲染重命名/移动/删除，也不渲染复选框
+    expect(screen.queryByRole('button', { name: '重命名 song.mp3' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '移动 song.mp3' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '删除 song.mp3' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('checkbox', { name: '选择 song.mp3' })).not.toBeInTheDocument()
+    // 只读操作保留
+    expect(screen.getByRole('button', { name: '播放' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '下载' })).toBeInTheDocument()
+  })
+
+  it('TestReadOnlyMountEntryNotSelectable', async () => {
+    // 根目录中的只读库挂载条目：不可勾选、无写操作；可写目录的条目行为不变
+    server.use(
+      http.get('*/api/files', () =>
+        fileList([
+          { name: 'Music', isDir: true, size: 0, modTime: '2026-01-01T00:00:00Z', media: null, readOnly: true },
+          { name: 'local', isDir: true, size: 0, modTime: '2026-01-01T00:00:00Z', media: null, readOnly: false },
+        ])),
+    )
+    renderFilesPage('/files')
+
+    expect(await screen.findByText('Music')).toBeInTheDocument()
+    // 只读库挂载条目：无复选框与写按钮
+    expect(screen.queryByRole('checkbox', { name: '选择 Music' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '重命名 Music' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '移动 Music' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '删除 Music' })).not.toBeInTheDocument()
+    // 可写目录条目：复选框与写操作照常渲染
+    expect(screen.getByRole('checkbox', { name: '选择 local' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '重命名 local' })).toBeInTheDocument()
+    // 根目录本身可写：工具栏写入口保留
+    expect(screen.getByRole('button', { name: '新建文件夹' })).toBeInTheDocument()
   })
 
   it('TestExternalChangeRefreshesListAndClearsSelection', async () => {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"music-online-service/internal/media"
+	"music-online-service/internal/roots"
 )
 
 // nilLookup 是恒返回 nil 的 TagLookup 桩：
@@ -45,7 +46,7 @@ func TestListBasic(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	entries, err := List(root, "", nilLookup)
+	entries, _, err := List(roots.NewSingle(root), "", nilLookup)
 	if err != nil {
 		t.Fatalf("列出根目录不应报错: %v", err)
 	}
@@ -113,7 +114,7 @@ func TestListHidesTrash(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	entries, err := List(root, "", nilLookup)
+	entries, _, err := List(roots.NewSingle(root), "", nilLookup)
 	if err != nil {
 		t.Fatalf("列出根目录不应报错: %v", err)
 	}
@@ -137,7 +138,7 @@ func TestListHidesTrashCaseVariants(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	entries, err := List(root, "", nilLookup)
+	entries, _, err := List(roots.NewSingle(root), "", nilLookup)
 	if err != nil {
 		t.Fatalf("列出根目录不应报错: %v", err)
 	}
@@ -163,7 +164,7 @@ func TestListRejectsTrashPath(t *testing.T) {
 		".TRASH",       // 大写变体：APFS 大小写不敏感下会打开真实回收站，必须拒绝
 		".Trash/a.mp3", // 混合大小写变体的子路径，同理拒绝
 	} {
-		entries, err := List(root, rel, nilLookup)
+		entries, _, err := List(roots.NewSingle(root), rel, nilLookup)
 		if err == nil {
 			t.Fatalf("List(%q) 应返回错误，实际返回条目: %+v", rel, entries)
 		}
@@ -189,7 +190,7 @@ func TestHandlerFiles(t *testing.T) {
 	}
 
 	// 本文件只测 GET 浏览，不涉及变更操作，mutator 传 nil 即可
-	h := NewHandler(root, nilLookup, nil, nil)
+	h := NewHandler(roots.NewSingle(root), nilLookup, nil, nil)
 
 	cases := []struct {
 		name   string
@@ -216,27 +217,33 @@ func TestHandlerFiles(t *testing.T) {
 				return
 			}
 
-			// 成功响应必须是 JSON 数组，且 Content-Type 正确
+			// 成功响应必须是 {entries:[...], readOnly:bool} 对象，且 Content-Type 正确
 			if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
 				t.Errorf("Content-Type 应为 application/json，实际 %q", ct)
 			}
 
 			// 用 map 反序列化以钉住 JSON 字段名（结构体标签错了也能被发现）
-			var arr []map[string]any
-			if err := json.Unmarshal(rec.Body.Bytes(), &arr); err != nil {
-				t.Fatalf("响应体应为 JSON 数组: %v\nbody: %s", err, rec.Body.String())
+			var body struct {
+				Entries  []map[string]any `json:"entries"`
+				ReadOnly bool             `json:"readOnly"`
 			}
-			// .trash 被隐藏，根列表应只含 a 与 b.txt
-			if len(arr) != 2 {
-				t.Fatalf("根列表应含 2 个条目，实际 %d 个: %s", len(arr), rec.Body.String())
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("响应体应为 JSON 对象: %v\nbody: %s", err, rec.Body.String())
 			}
-			first := arr[0]
+			// .trash 被隐藏，根列表应只含 a 与 b.txt；根目录位于存储根，readOnly 必须为 false
+			if len(body.Entries) != 2 {
+				t.Fatalf("根列表应含 2 个条目，实际 %d 个: %s", len(body.Entries), rec.Body.String())
+			}
+			if body.ReadOnly {
+				t.Errorf("存储根目录的 readOnly 应为 false，实际响应: %s", rec.Body.String())
+			}
+			first := body.Entries[0]
 			if first["name"] != "a" || first["isDir"] != true {
 				t.Errorf("第一个条目应为目录 a，实际: %v", first)
 			}
 
 			// 契约字段齐全性检查
-			for _, key := range []string{"name", "isDir", "size", "modTime", "media"} {
+			for _, key := range []string{"name", "isDir", "size", "modTime", "media", "readOnly"} {
 				if _, ok := first[key]; !ok {
 					t.Errorf("条目缺少契约字段 %q: %v", key, first)
 				}

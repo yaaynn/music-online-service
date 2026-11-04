@@ -1,5 +1,5 @@
 // Package library 提供音乐库扫描与聚合能力（计划 2.2 节）：
-// 递归扫描存储根下的音频文件，复用 media 包的标签缓存读取媒体信息，
+// 递归扫描存储根与全部只读库下的音频文件，复用 media 包的标签缓存读取媒体信息，
 // 按「专辑 + 歌手」分组并统计歌手曲目数，结果供前端音乐库页消费。
 package library
 
@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"music-online-service/internal/media"
+	"music-online-service/internal/roots"
 )
 
 const (
@@ -59,7 +60,7 @@ type TagLookup interface {
 
 // Track 是音乐库中的单首曲目，字段名由 API 契约锁定。
 type Track struct {
-	Path  string          `json:"path"`  // 相对存储根的斜杠路径
+	Path  string          `json:"path"`  // 相对文件树的斜杠路径（只读库内以 "<库名>/" 前缀）
 	Name  string          `json:"name"`  // 文件名（不含路径成分，非标签标题）
 	Media media.MediaInfo `json:"media"` // 媒体标签；无法解析时为零值对象
 }
@@ -89,31 +90,49 @@ type Result struct {
 // candidate 是扫描阶段收集到的候选音频文件。
 type candidate struct {
 	abs  string // 绝对路径，用于读取标签
-	rel  string // 相对存储根的斜杠路径，用于输出
+	rel  string // 文件树虚拟路径（只读库带 "<库名>/" 前缀），用于输出
 	name string // 文件名，用于排序与展示
+}
+
+// scanRoot 是一个扫描根：存储根前缀为空，只读库前缀为 "<库名>/"，
+// 使曲目 Path 直接成为文件树虚拟路径（播放/封面接口可原样解析）。
+type scanRoot struct {
+	abs      string // 物理根绝对路径（已 Clean）
+	prefix   string // 输出路径前缀（存储根为空串）
+	required bool   // 根不存在时是否视为扫描失败（存储根 true，只读库 false）
 }
 
 // scanner 是内部扫描器；maxFiles 未导出，便于测试构造小上限验证超限分支。
 type scanner struct {
-	root     string           // 存储根（已 Clean）
+	roots    []scanRoot       // 扫描根：存储根 + 全部只读库
 	tagger   TagLookup        // 标签读取器；nil 时全部按未知标签处理
-	maxFiles int              // 候选音频文件数上限
+	maxFiles int              // 候选音频文件数上限（跨全部根累计）
 	now      func() time.Time // 时钟，测试可替换以验证 TTL；nil 时用 time.Now
 }
 
-// newScanner 创建扫描器并填入默认上限。
-func newScanner(root string, tagger TagLookup) *scanner {
-	return &scanner{
-		root:     filepath.Clean(root),
+// newScanner 创建扫描器：存储根在前，只读库按配置顺序追加，并填入默认上限。
+func newScanner(layout *roots.Layout, tagger TagLookup) *scanner {
+	s := &scanner{
 		tagger:   tagger,
 		maxFiles: defaultMaxFiles,
 		now:      time.Now,
 	}
+	// 存储根必选：不存在/不可读视为整次扫描失败
+	s.roots = append(s.roots, scanRoot{abs: filepath.Clean(layout.Storage), required: true})
+	// 只读库可选：物理根运行期消失时跳过该库，不影响其他根
+	for _, lib := range layout.Libraries {
+		s.roots = append(s.roots, scanRoot{
+			abs:    filepath.Clean(lib.Path),
+			prefix: lib.Name + "/",
+		})
+	}
+	return s
 }
 
-// Scan 扫描 root 下的音乐库并返回聚合结果（导出入口，供测试与 handler 使用）。
-func Scan(root string, tagger TagLookup) (*Result, error) {
-	return newScanner(root, tagger).scan()
+// Scan 扫描 layout 下的音乐库（存储根 + 全部只读库）并返回聚合结果
+// （导出入口，供测试与 handler 使用）。
+func Scan(layout *roots.Layout, tagger TagLookup) (*Result, error) {
+	return newScanner(layout, tagger).scan()
 }
 
 // clock 返回当前时间；容忍零值 scanner（now 为 nil）时回退到 time.Now。
@@ -212,21 +231,36 @@ func (s *scanner) scan() (*Result, error) {
 	}, nil
 }
 
-// collect 递归收集候选音频文件：
+// collect 依次收集每个扫描根的候选音频文件（跨根累计计数）：
 //   - 跳过任意层级以 "." 开头的目录与文件（含回收站 .trash）；
 //   - 跳过非普通文件（符号链接、设备文件等），WalkDir 本身也不跟随符号链接；
 //   - 仅接受扩展名白名单内的文件；
-//   - 候选数超过 maxFiles 时返回 errTooManyFiles。
+//   - 候选数超过 maxFiles（存储根与只读库合计）时返回 errTooManyFiles；
+//   - 只读库物理根在运行期消失（外接盘拔出等）时跳过该库；存储根缺失仍视为失败。
 func (s *scanner) collect() ([]candidate, error) {
 	var files []candidate
-	err := filepath.WalkDir(s.root, func(path string, d fs.DirEntry, err error) error {
-		// 根目录不存在/不可读，或子项读取失败：整体扫描失败
-		if err != nil {
-			return err
+	for _, sr := range s.roots {
+		if err := s.collectRoot(sr, &files); err != nil {
+			return nil, err
+		}
+	}
+	return files, nil
+}
+
+// collectRoot 递归收集单个扫描根下的候选音频文件，结果追加到 files。
+func (s *scanner) collectRoot(sr scanRoot, files *[]candidate) error {
+	err := filepath.WalkDir(sr.abs, func(path string, d fs.DirEntry, walkErr error) error {
+		// 根目录不存在/不可读，或子项读取失败：默认整体扫描失败
+		if walkErr != nil {
+			// 可选根（只读库）本身缺失属于预期情况：跳过该库，不拖垮整次扫描
+			if path == sr.abs && !sr.required && errors.Is(walkErr, fs.ErrNotExist) {
+				return fs.SkipAll
+			}
+			return walkErr
 		}
 
 		// 根目录自身不参与隐藏判定（配置可能直接指向隐藏目录）
-		if path != s.root && strings.HasPrefix(d.Name(), ".") {
+		if path != sr.abs && strings.HasPrefix(d.Name(), ".") {
 			if d.IsDir() {
 				// 隐藏目录整棵跳过，不进入子树
 				return fs.SkipDir
@@ -245,26 +279,23 @@ func (s *scanner) collect() ([]candidate, error) {
 		if !libraryAudioExts[strings.ToLower(filepath.Ext(d.Name()))] {
 			return nil
 		}
-		// 候选数达到上限即拒绝，防止超大目录拖垮服务
-		if len(files) >= s.maxFiles {
+		// 候选数达到上限即拒绝，防止超大目录拖垮服务（各扫描根共用同一上限）
+		if len(*files) >= s.maxFiles {
 			return errTooManyFiles
 		}
 
-		rel, err := filepath.Rel(s.root, path)
+		rel, err := filepath.Rel(sr.abs, path)
 		if err != nil {
 			return err
 		}
-		files = append(files, candidate{
+		*files = append(*files, candidate{
 			abs:  path,
-			rel:  filepath.ToSlash(rel),
+			rel:  sr.prefix + filepath.ToSlash(rel),
 			name: d.Name(),
 		})
 		return nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	return files, nil
+	return err
 }
 
 // lookupAll 以信号量限制并发度读取全部候选文件的标签；
