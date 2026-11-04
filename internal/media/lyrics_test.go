@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf16"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 // ---------- 歌词测试辅助 ----------
@@ -263,8 +265,14 @@ func TestLyricsEmptyLRCPriority(t *testing.T) {
 	}
 }
 
-// TestLyricsEncoding 验证 .lrc 的 UTF-8 BOM / UTF-16 LE/BE BOM 解码。
+// TestLyricsEncoding 验证 .lrc 的编码解码：UTF-8 BOM、UTF-16 LE/BE BOM 与 GBK。
 func TestLyricsEncoding(t *testing.T) {
+	// GBK 歌词是中文用户的常见场景，先构造 GBK 字节再走真实的 .lrc 读取链路
+	gbkLyrics, err := simplifiedchinese.GBK.NewEncoder().Bytes([]byte("[00:01.00]你好"))
+	if err != nil {
+		t.Fatalf("构造 GBK 歌词失败: %v", err)
+	}
+
 	cases := []struct {
 		name string
 		data []byte
@@ -273,6 +281,7 @@ func TestLyricsEncoding(t *testing.T) {
 		{"utf8-bom", append([]byte{0xEF, 0xBB, 0xBF}, []byte("[00:01.00]你好")...), "你好"},
 		{"utf16-le", utf16LEBytes("[00:01.00]你好"), "你好"},
 		{"utf16-be", utf16BEBytes("[00:01.00]你好"), "你好"},
+		{"gbk", gbkLyrics, "你好"},
 		// 代理对（emoji）+ 末尾奇数单字节：utf16.Decode 合并代理对，末尾残缺字节忽略
 		{"utf16-le-surrogate-odd", append(utf16LEBytes("[00:01.00]😀"), 0x00), "😀"},
 	}

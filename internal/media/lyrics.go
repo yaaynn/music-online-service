@@ -17,6 +17,9 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf16"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 // LyricLine 是一行歌词：Time 为秒（float64，可带小数），非同步歌词恒为 0。
@@ -243,15 +246,17 @@ func readLRCFile(absPath string) (LyricsResult, bool) {
 	if err != nil {
 		return LyricsResult{}, false
 	}
-	lines, synced := ParseLRC(decodeLyricsText(data))
+	lines, synced := ParseLRC(decodeTextBytes(data))
 	return LyricsResult{Synced: synced, Source: "lrc", Lines: lines}, true
 }
 
-// decodeLyricsText 按 BOM 解码歌词文件字节：
+// decodeTextBytes 把歌词/字幕文件字节统一解码为 UTF-8 文本（两个读取路径共用）：
 //   - UTF-8 BOM（EF BB BF）→ 去掉 BOM 后按 UTF-8；
 //   - UTF-16 LE BOM（FF FE）/ BE BOM（FE FF）→ unicode/utf16 解码；
-//   - 其余一律按 UTF-8 原样处理（GBK 不做猜测，可能呈现为乱码，属已知限制）。
-func decodeLyricsText(data []byte) string {
+//   - 无 BOM：合法 UTF-8 原样使用；
+//   - 非合法 UTF-8（常见于 GBK/GB18030 编码的中文歌词）按 GB18030 解码；
+//   - GB18030 也失败时退回原始字节，交由下游解析按无效内容处理。
+func decodeTextBytes(data []byte) string {
 	switch {
 	case bytes.HasPrefix(data, []byte{0xEF, 0xBB, 0xBF}):
 		return string(data[3:])
@@ -259,9 +264,17 @@ func decodeLyricsText(data []byte) string {
 		return decodeUTF16(data[2:], binary.LittleEndian)
 	case bytes.HasPrefix(data, []byte{0xFE, 0xFF}):
 		return decodeUTF16(data[2:], binary.BigEndian)
-	default:
+	}
+
+	// 无 BOM：优先按 UTF-8；非合法 UTF-8 时再尝试 GB18030（兼容 GBK/GB2312）
+	if utf8.Valid(data) {
 		return string(data)
 	}
+	decoded, err := simplifiedchinese.GB18030.NewDecoder().String(string(data))
+	if err != nil {
+		return string(data)
+	}
+	return decoded
 }
 
 // decodeUTF16 按给定字节序把 UTF-16 字节解码为字符串；

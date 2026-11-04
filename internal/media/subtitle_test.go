@@ -84,16 +84,16 @@ func TestNormalizeVTT(t *testing.T) {
 	}
 }
 
-// TestDecodeSubtitleText 覆盖字幕编码：UTF-8 BOM、UTF-16 LE、GBK 与普通 UTF-8。
-func TestDecodeSubtitleText(t *testing.T) {
+// TestDecodeTextBytes 覆盖歌词/字幕共享解码：UTF-8 BOM、UTF-16 LE、GBK 与普通 UTF-8。
+func TestDecodeTextBytes(t *testing.T) {
 	const want = "中文字幕"
 
 	utf8BOM := append([]byte{0xEF, 0xBB, 0xBF}, []byte(want)...)
-	if got := decodeSubtitleText(utf8BOM); got != want {
+	if got := decodeTextBytes(utf8BOM); got != want {
 		t.Fatalf("UTF-8 BOM 解码错误：want %q got %q", want, got)
 	}
 
-	if got := decodeSubtitleText(utf16LEBytes(want)); got != want {
+	if got := decodeTextBytes(utf16LEBytes(want)); got != want {
 		t.Fatalf("UTF-16 LE 解码错误：want %q got %q", want, got)
 	}
 
@@ -101,11 +101,11 @@ func TestDecodeSubtitleText(t *testing.T) {
 	if err != nil {
 		t.Fatalf("构造 GBK 测试数据失败: %v", err)
 	}
-	if got := decodeSubtitleText(gbk); got != want {
+	if got := decodeTextBytes(gbk); got != want {
 		t.Fatalf("GBK 解码错误：want %q got %q", want, got)
 	}
 
-	if got := decodeSubtitleText([]byte("plain ascii")); got != "plain ascii" {
+	if got := decodeTextBytes([]byte("plain ascii")); got != "plain ascii" {
 		t.Fatalf("普通 UTF-8 解码错误：%q", got)
 	}
 }

@@ -4,15 +4,10 @@
 package media
 
 import (
-	"bytes"
-	"encoding/binary"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"unicode/utf8"
-
-	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 // srtTimeRe 匹配 SRT/WebVTT 时间戳：
@@ -36,7 +31,8 @@ func loadSubtitle(absVideo string) ([]byte, bool) {
 	}
 
 	// 统一为 UTF-8 文本并规整换行，后续转换只处理 \n
-	text := decodeSubtitleText(data)
+	// （解码复用 lyrics.go 的 decodeTextBytes，歌词与字幕共享 BOM/GBK 处理）
+	text := decodeTextBytes(data)
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\r", "\n")
 
@@ -75,32 +71,6 @@ func findSubtitleFile(absVideo string) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-// decodeSubtitleText 把字幕文件字节解码为 UTF-8 文本：
-//   - UTF-8 BOM 直接去掉；
-//   - UTF-16 LE/BE BOM 按 UTF-16 解码（复用歌词模块的 decodeUTF16）；
-//   - 无 BOM：合法 UTF-8 原样使用；否则按 GB18030（兼容 GBK）解码；
-//   - GB18030 也失败时退回原始字节，后续会因解析不出 cue 按无字幕处理。
-func decodeSubtitleText(data []byte) string {
-	switch {
-	case bytes.HasPrefix(data, []byte{0xEF, 0xBB, 0xBF}):
-		return string(data[3:])
-	case bytes.HasPrefix(data, []byte{0xFF, 0xFE}):
-		return decodeUTF16(data[2:], binary.LittleEndian)
-	case bytes.HasPrefix(data, []byte{0xFE, 0xFF}):
-		return decodeUTF16(data[2:], binary.BigEndian)
-	}
-
-	// 无 BOM：优先按 UTF-8；非合法 UTF-8 时再尝试 GB18030
-	if utf8.Valid(data) {
-		return string(data)
-	}
-	decoded, err := simplifiedchinese.GB18030.NewDecoder().String(string(data))
-	if err != nil {
-		return string(data)
-	}
-	return decoded
 }
 
 // normalizeVTT 规整 .vtt 文本：
