@@ -1,11 +1,12 @@
-// 标签文本编码修复的测试：覆盖两类乱码（声明 ISO-8859-1 实际 GBK、
-// 声明 UTF-8 实际 GBK），以及正常中文/日文/西文不得被误改的边界。
+// 标签文本编码修复的测试：覆盖 GBK / Big5 / 日文（EUC-JP 字节）三类乱码，
+// 以及正常中文/日文/西文、截断字段与单字短标签的边界。
 package media
 
 import (
 	"testing"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/encoding/traditionalchinese"
 )
 
 // gbkBytes 把中文按 GBK 编码为原始字节，用于构造"声明编码与实际字节不符"的标签样本。
@@ -16,6 +17,26 @@ func gbkBytes(t *testing.T, s string) []byte {
 		t.Fatalf("GBK 编码 %q 失败: %v", s, err)
 	}
 	return b
+}
+
+// big5Bytes 把繁体中文按 Big5 编码为原始字节，用于构造 Big5 乱码样本。
+func big5Bytes(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := traditionalchinese.Big5.NewEncoder().Bytes([]byte(s))
+	if err != nil {
+		t.Fatalf("Big5 编码 %q 失败: %v", s, err)
+	}
+	return b
+}
+
+// latin1OfBytes 把原始字节逐字节映射为 U+00xx 字符，
+// 模拟"标签声明 ISO-8859-1、内容是 GBK/Big5/EUC-JP"时 dhowden/tag 返回的字符串。
+func latin1OfBytes(b []byte) string {
+	runes := make([]rune, len(b))
+	for i, x := range b {
+		runes[i] = rune(x)
+	}
+	return string(runes)
 }
 
 // textFrameData 在原始字节前加上 ID3v2 文本帧的编码字节：
@@ -42,10 +63,16 @@ func latin1StringOfUTF8(s string) string {
 // 测试样本长度均小于 128，与 v2.4 的 syncsafe 表示字节相同，两种版本都可正确解析。
 func buildMisencodedMP3(t *testing.T, version, enc byte, title, artist, album string) []byte {
 	t.Helper()
+	return buildRawTaggedMP3(version, enc,
+		gbkBytes(t, title), gbkBytes(t, artist), gbkBytes(t, album))
+}
+
+// buildRawTaggedMP3 用给定的原始字节组装最小 MP3 标签，供 GBK/Big5 等不同编码的样本复用。
+func buildRawTaggedMP3(version, enc byte, title, artist, album []byte) []byte {
 	var frames []byte
-	frames = append(frames, id3v23Frame("TIT2", textFrameData(enc, gbkBytes(t, title)))...)
-	frames = append(frames, id3v23Frame("TPE1", textFrameData(enc, gbkBytes(t, artist)))...)
-	frames = append(frames, id3v23Frame("TALB", textFrameData(enc, gbkBytes(t, album)))...)
+	frames = append(frames, id3v23Frame("TIT2", textFrameData(enc, title))...)
+	frames = append(frames, id3v23Frame("TPE1", textFrameData(enc, artist))...)
+	frames = append(frames, id3v23Frame("TALB", textFrameData(enc, album))...)
 
 	hdr := []byte{'I', 'D', '3', version, 0x00, 0x00}
 	hdr = append(hdr, syncsafe(len(frames))...)
@@ -77,9 +104,25 @@ func TestRepairTagText(t *testing.T) {
 		{"短标签 1 个汉字（歌手）", latin1StringOfUTF8("MC" + string(gbkBytes(t, "梦"))), "MC梦"},
 		{"短标签 1 个汉字（专辑）", latin1StringOfUTF8("BlueBrand 2" + string(gbkBytes(t, "辑")) + " Trauma Part 2"), "BlueBrand 2辑 Trauma Part 2"},
 		{"短标签 1 个汉字（标题）", latin1StringOfUTF8("QQ" + string(gbkBytes(t, "爱")) + " - www.6621.com"), "QQ爱 - www.6621.com"},
-		// 反例：全高位字节的拉丁字母、Big5 多汉字不得按单字规则误转
+		// 短标签：GBK 3 个汉字且含 ASCII 字母（梁靜茹），修复后交给常用字占比校验
+		{"短标签 3 个汉字（含 ASCII 字母）", latin1OfBytes(gbkBytes(t, "梁靜茹")), "梁靜茹"},
+		// 单字标签：整个字段就是一个双字节汉字（如 "梦"），允许不含 ASCII 字母
+		{"单字标签（无 ASCII 字母）", latin1OfBytes(gbkBytes(t, "梦")), "梦"},
+		// Big5 繁体：GB18030 解码落进私用区或生僻字，需切换到 Big5
+		{"Big5 歌手名", latin1OfBytes(big5Bytes(t, "王心凌")), "王心凌"},
+		{"Big5 标题（含破折号）", latin1OfBytes(big5Bytes(t, "王心凌 - 睫毛彎彎")), "王心凌 - 睫毛彎彎"},
+		{"Big5 专辑名", latin1OfBytes(big5Bytes(t, "花言喬語")), "花言喬語"},
+		{"Big5 连续汉字专辑名", latin1OfBytes(big5Bytes(t, "魔法咪路咪路")), "魔法咪路咪路"},
+		{"Big5 标题（含括号）", latin1OfBytes(big5Bytes(t, "黃種人(國)")), "黃種人(國)"},
+		{"Big5 截断（尾部残缺汉字）", latin1OfBytes(append(big5Bytes(t, "雪花的快樂"), 0xBA)), "雪花的快樂"},
+		// 日文 EUC-JP：GB18030 恰好能正确解码，结果含全角假名，按假名优先放行
+		{"日文标题 さくら", "¤µ¤¯¤é¡«¤¢¤Ê¤¿¤Ë³ö»á¤¨¤Æ¤è¤«¤Ã¤¿¡«", "さくら～あなたに出会えてよかった～"},
+		{"日文标题 キミの隣で", "¥\u00ad¥ß¤ÎëO¤Ç¡\u00ad", "キミの隣で…"},
+		{"日文标题 エウテルペ", "02.¥¨¥¦¥Æ¥ë¥Ú", "02.エウテルペ"},
+		{"日文专辑 メグメル", "¥á¥°¥á¥ë/¤À¤ó¤´´ó¼Ò×å", "メグメル/だんご大家族"},
+		// 反例：全高位字节的拉丁字母、西文重音字母、正常多字节文本不得误转
 		{"纯高位拉丁字母不误转", "ÆØÅ", "ÆØÅ"},
-		{"Big5 多汉字不误转", "ÁºìoÈã", "ÁºìoÈã"},
+		{"连续重音字母不误转", "ÀÖÜx", "ÀÖÜx"},
 		// 正常文本不得被误改
 		{"正常中文", "周杰伦", "周杰伦"},
 		{"正常日文", "約束", "約束"},
@@ -87,7 +130,6 @@ func TestRepairTagText(t *testing.T) {
 		{"德文重音字母", "Müller & Söhne", "Müller & Söhne"},
 		{"法文重音字母", "Raphaël Beau", "Raphaël Beau"},
 		{"单个重音字符", "Café", "Café"},
-		{"连续重音字母未达门槛", "ÀÖÜx", "ÀÖÜx"},
 		{"空串", "", ""},
 		{"纯 ASCII", "abc123", "abc123"},
 	}
@@ -139,5 +181,37 @@ func TestLookupRepairsMisencodedGBKTags(t *testing.T) {
 				t.Fatalf("磁盘缓存回读标签不符：title=%q artist=%q album=%q", cached.Title, cached.Artist, cached.Album)
 			}
 		})
+	}
+}
+
+// TestLookupRepairsBig5Tags 验证 Big5（繁体中文）标签从解析到磁盘缓存的完整链路：
+// 帧声明 ISO-8859-1、实际写入 Big5 时，应返回正确的繁体文本，缓存落盘的也是修复值。
+func TestLookupRepairsBig5Tags(t *testing.T) {
+	const (
+		wantTitle  = "王心凌 - 睫毛彎彎"
+		wantArtist = "王心凌"
+		wantAlbum  = "花言喬語"
+	)
+	root := t.TempDir()
+	cacheDir := t.TempDir()
+	abs := writeMP3(t, root, "song.mp3", buildRawTaggedMP3(0x03, 0x00,
+		big5Bytes(t, wantTitle), big5Bytes(t, wantArtist), big5Bytes(t, wantAlbum)))
+
+	// 首次解析：缓存未命中，走实时解析 + Big5 修复
+	info := NewCachedTagger(cacheDir).Lookup(abs)
+	if info == nil {
+		t.Fatal("带标签 mp3 应解析出 MediaInfo，实际 nil")
+	}
+	if info.Title != wantTitle || info.Artist != wantArtist || info.Album != wantAlbum {
+		t.Fatalf("修复后标签不符：title=%q artist=%q album=%q", info.Title, info.Artist, info.Album)
+	}
+
+	// 第二个实例强制走磁盘缓存：验证落盘的是修复后的繁体文本
+	cached := NewCachedTagger(cacheDir).Lookup(abs)
+	if cached == nil {
+		t.Fatal("磁盘缓存命中时不应返回 nil")
+	}
+	if cached.Title != wantTitle || cached.Artist != wantArtist || cached.Album != wantAlbum {
+		t.Fatalf("磁盘缓存回读标签不符：title=%q artist=%q album=%q", cached.Title, cached.Artist, cached.Album)
 	}
 }

@@ -32,9 +32,10 @@ var audioExts = map[string]bool{
 // v2 新增 TrackNumber 字段；v3 修复被误当作 ISO-8859-1/UTF-8 解码的 GBK 标签文本；
 // v4 在修复逻辑中补充"UTF-8 中文被声明为 ISO-8859-1"的优先判定（避免二次乱码）；
 // v5 补充 ID3v1 字段截断 UTF-8 的还原；v6 处理 GB18030 解码尾部的替换符（截断汉字）；
-// v7 增加单汉字短标签（MCÃÎ → MC梦）的字节回环修复。
+// v7 增加单汉字短标签（MCÃÎ → MC梦）的字节回环修复；
+// v8 增加 Big5（繁体中文）与日文假名的候选解码，并放宽单字/短标签判定。
 // 旧缓存（无 version 或版本不符）必须重新解析，避免继续返回乱码标签或 TrackNumber=0。
-const tagCacheVersion = 7
+const tagCacheVersion = 8
 
 // cacheEntry 是一条标签缓存记录：内存 map 与磁盘 JSON 共用同一结构。
 type cacheEntry struct {
