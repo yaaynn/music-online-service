@@ -971,6 +971,27 @@ a.tree-name:hover {
   color: rgba(255, 255, 255, 0.78);
 }
 
+/* ===== 卡拉 OK 逐字填充 ===== */
+/* 当前行未唱部分半透明；已唱部分用强调色。
+   颜色过渡用于柔化 4Hz 进度更新带来的字符跳变 */
+.lyrics-line-active .lyrics-char {
+  color: rgba(255, 255, 255, 0.45);
+  transition: color 0.2s linear;
+}
+
+.lyrics-line-active .lyrics-char-sung {
+  color: var(--playing-accent);
+}
+
+/* 翻译行：已唱部分提亮为白色，未唱部分保持更暗 */
+.lyrics-line-active .lyrics-translation .lyrics-char {
+  color: rgba(255, 255, 255, 0.4);
+}
+
+.lyrics-line-active .lyrics-translation .lyrics-char-sung {
+  color: rgba(255, 255, 255, 0.85);
+}
+
 /* ===== 歌词搜索弹窗 ===== */
 .lyrics-dialog-backdrop {
   position: fixed;

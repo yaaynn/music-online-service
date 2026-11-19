@@ -5,12 +5,15 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { LyricLine } from '../api/media'
 import { fetchLyrics } from '../api/media'
 import { LyricsSearchDialog } from './LyricsSearchDialog'
+import { lineEndTime, lineProgress } from './lyricsTiming'
 
-// 组件入参：当前曲目相对路径、当前播放秒数、点击同步歌词行时的跳转回调
+// 组件入参：当前曲目相对路径、当前播放秒数、曲目总时长、点击同步歌词行时的跳转回调
 interface LyricsProps {
   path: string
   position: number
   onSeek: (sec: number) => void
+  // 总时长用于末行的卡拉 OK 填充窗口；未知时按 0 处理
+  duration?: number
 }
 
 // 展示方式：两者都显示（默认）/ 只显示原文 / 只显示翻译
@@ -80,8 +83,23 @@ function translationAt(translation: LyricLine[], lines: LyricLine[], index: numb
   return best >= 0 ? translation[best].text : null
 }
 
+// 卡拉 OK 逐字填充：按行内进度把文本拆成「已唱 / 未唱」两类字符；
+// 使用 Array.from 拆分，避免把 emoji 等代理对拆坏。
+function karaokeChars(text: string, fill: number) {
+  const chars = Array.from(text)
+  const sung = Math.round(chars.length * fill)
+  return chars.map((ch, index) => (
+    <span
+      key={index}
+      className={index < sung ? 'lyrics-char lyrics-char-sung' : 'lyrics-char'}
+    >
+      {ch}
+    </span>
+  ))
+}
+
 // 歌词组件：随曲目切换重新请求歌词，随播放进度更新高亮行
-export function Lyrics({ path, position, onSeek }: LyricsProps) {
+export function Lyrics({ path, position, onSeek, duration = 0 }: LyricsProps) {
   // 已落定的展示状态，初始为加载中
   const [stored, setStored] = useState<LyricsState>({ path, kind: 'loading' })
   // 切歌后的首次渲染，stored 仍对应上一首：立即按加载态展示，避免闪现旧歌词
@@ -151,6 +169,11 @@ export function Lyrics({ path, position, onSeek }: LyricsProps) {
     () => (state.kind === 'synced' ? activeLineIndex(rows, position) : -1),
     [state, position, rows],
   )
+
+  // 卡拉 OK 填充比例：只对当前行计算，行结束时间与桌面歌词共用 lyricsTiming 的算法
+  const karaokeFill = state.kind === 'synced' && activeIndex >= 0
+    ? lineProgress(position, rows[activeIndex].time, lineEndTime(rows, activeIndex, duration))
+    : 0
 
   // 当前行变化时把该行滚动到容器中央：
   // 只修改歌词容器自身的 scrollTop，不用 scrollIntoView——后者会连带滚动所有祖先，
@@ -296,9 +319,14 @@ export function Lyrics({ path, position, onSeek }: LyricsProps) {
               aria-current={active ? 'true' : undefined}
               onClick={() => onSeek(line.time)}
             >
-              <span className="lyrics-line-text">{line.text}</span>
+              <span className="lyrics-line-text">
+                {active ? karaokeChars(line.text, karaokeFill) : line.text}
+              </span>
               {translated !== null && (
-                <span className="lyrics-translation">{translated}</span>
+                <span className="lyrics-translation">
+                  {/* 两者模式：翻译行与原文使用同一填充比例 */}
+                  {active ? karaokeChars(translated, karaokeFill) : translated}
+                </span>
               )}
             </button>
           )

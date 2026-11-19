@@ -234,22 +234,56 @@ describe('歌词组件', () => {
       http.get('*/api/media/lyrics', () => HttpResponse.json(translated)),
     )
     const user = userEvent.setup()
-    render(<Lyrics path="a.mp3" position={6} onSeek={vi.fn()} />)
-    await screen.findByText('原文一')
-    expect(screen.getByText('译文一')).toBeInTheDocument()
+    render(<Lyrics path="a.mp3" position={6} duration={60} onSeek={vi.fn()} />)
+    // 歌词行文本被拆成逐字 span，按高亮行整体文本断言
+    await waitFor(() => {
+      expect(document.querySelector('.lyrics-line-active')).not.toBeNull()
+    })
+    const activeText = (): string => document.querySelector('.lyrics-line-active')?.textContent ?? ''
+    expect(activeText()).toContain('原文一')
+    expect(activeText()).toContain('译文一')
+    // 翻译行与原文同步逐字填充（5→15 区间估算 1.5s，6 秒时约 2/3 → 2 个已唱字符）
+    expect(
+      document.querySelectorAll('.lyrics-line-active .lyrics-translation .lyrics-char-sung'),
+    ).toHaveLength(2)
 
     // 只显示翻译：原文行不再渲染
     await user.click(screen.getByRole('button', { name: '翻译' }))
-    expect(screen.queryByText('原文一')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '译文一' })).toBeInTheDocument()
+    expect(activeText()).toBe('译文一')
 
     // 只显示原文：翻译行不再渲染
     await user.click(screen.getByRole('button', { name: '原文' }))
-    expect(screen.getByRole('button', { name: '原文一' })).toBeInTheDocument()
-    expect(screen.queryByText('译文一')).not.toBeInTheDocument()
+    expect(activeText()).toBe('原文一')
 
     // 恢复默认，避免影响后续用例
     await user.click(screen.getByRole('button', { name: '两者' }))
+  })
+
+  it('TestKaraokeFillsCurrentLine', async () => {
+    // 逐字填充：5→15 区间按字数估算 1.5s，5.75 秒时约 50% → 3 字中 2 字已唱
+    server.use(
+      http.get('*/api/media/lyrics', () => HttpResponse.json(syncedResult)),
+    )
+    const onSeek = vi.fn()
+    const { rerender } = render(
+      <Lyrics path="a.mp3" position={5.75} duration={60} onSeek={onSeek} />,
+    )
+    await screen.findByRole('button', { name: '第一句' })
+    const active = document.querySelector('.lyrics-line-active')!
+    expect(active.querySelectorAll('.lyrics-char-sung')).toHaveLength(2)
+
+    // 非当前行不拆字符，避免无谓的节点膨胀
+    expect(
+      screen.getByRole('button', { name: '第二句' }).querySelectorAll('.lyrics-char'),
+    ).toHaveLength(0)
+
+    // 切换到下一行后，上一行恢复为普通文本；新行继续逐字填充
+    rerender(<Lyrics path="a.mp3" position={15.75} duration={60} onSeek={onSeek} />)
+    expect(
+      screen.getByRole('button', { name: '第一句' }).querySelectorAll('.lyrics-char'),
+    ).toHaveLength(0)
+    expect(document.querySelectorAll('.lyrics-line-active .lyrics-char-sung').length)
+      .toBeGreaterThan(0)
   })
 
   it('TestLyricsSearchDialogBindsResult', async () => {

@@ -4,8 +4,9 @@ import { useCallback, useEffect, useRef } from 'react'
 import type { LyricLine } from '../api/media'
 import { fetchLyrics } from '../api/media'
 import { usePlayer } from './PlayerContext'
+import { lineEndTime, lineProgress } from './lyricsTiming'
 
-// 推送给主进程的载荷形状（任务 10 的桌面歌词窗消费）
+// 推送给主进程的载荷形状（桌面歌词窗消费）
 export interface DesktopLyricsPayload {
   title: string
   artist: string
@@ -15,6 +16,8 @@ export interface DesktopLyricsPayload {
   playing: boolean
   currentLyric: string
   nextLyric: string
+  // 当前行卡拉 OK 填充比例（0~1）；无同步歌词或未进入首行时为 0
+  lineProgress: number
 }
 
 // 预加载脚本暴露的桌面能力：只含两个白名单方法，不含任何 Node 能力
@@ -31,8 +34,8 @@ declare global {
   }
 }
 
-// 进度推送间隔：position 变化最多每 1s 推送一次（尾随节流，窗口内只保留最后一次值）
-const POSITION_PUSH_INTERVAL = 1000
+// 进度推送间隔：500ms 兼顾桌面歌词逐字填充的平滑度与 IPC 频率
+const POSITION_PUSH_INTERVAL = 500
 
 // 二分查找当前歌词行：取最后一个 time <= position 的行；
 // position 早于首行时返回 -1（与 Lyrics 组件同一规则）
@@ -84,6 +87,7 @@ export function useDesktopBridge(): void {
         playing: false,
         currentLyric: '',
         nextLyric: '',
+        lineProgress: 0,
       }
     }
     // 只使用与当前曲目路径一致的歌词，切换曲目瞬间不会串用上一首
@@ -91,6 +95,8 @@ export function useDesktopBridge(): void {
     const lines = lyrics !== null && lyrics.path === track.path ? lyrics.lines : []
     let currentLyric = ''
     let nextLyric = ''
+    // 当前行的逐字填充比例：只有已进入某一行时才有意义
+    let progress = 0
     if (lines.length > 0) {
       const index = activeLineIndex(lines, snapshot.position)
       if (index < 0) {
@@ -99,6 +105,11 @@ export function useDesktopBridge(): void {
       } else {
         currentLyric = lines[index].text
         nextLyric = index + 1 < lines.length ? lines[index + 1].text : ''
+        progress = lineProgress(
+          snapshot.position,
+          lines[index].time,
+          lineEndTime(lines, index, snapshot.duration),
+        )
       }
     }
     return {
@@ -111,6 +122,7 @@ export function useDesktopBridge(): void {
       playing: snapshot.playing,
       currentLyric,
       nextLyric,
+      lineProgress: progress,
     }
   }, [])
 

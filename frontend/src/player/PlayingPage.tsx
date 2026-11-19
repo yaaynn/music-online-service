@@ -9,7 +9,7 @@ import { Lyrics } from './Lyrics'
 
 export function PlayingPage() {
   // 播放器状态与动作：当前曲目、播放态、当前进度与上一首/播放暂停/停止/下一首/跳转/队列开关
-  const { current, playing, position, toggle, stop, next, prev, seek, toggleQueue } = usePlayer()
+  const { current, playing, position, duration, toggle, stop, next, prev, seek, toggleQueue } = usePlayer()
   // 返回上一页（保留浏览历史，避免固定跳回文件页）
   const navigate = useNavigate()
   // 封面加载失败标记：后端 404 等情况下回退占位图标
@@ -75,7 +75,7 @@ export function PlayingPage() {
         </div>
         {/* 歌词区：随播放进度高亮，点击同步歌词行跳转播放 */}
         <div className="playing-lyrics">
-          <Lyrics path={current.path} position={position} onSeek={seek} />
+          <Lyrics path={current.path} position={position} duration={duration} onSeek={seek} />
         </div>
       </div>
       {/* 控制区：上一首 / 播放暂停（暂停态显示播放三角）/ 停止 / 下一首 / 播放列表（进度条不在此页，避免与底栏重复） */}

@@ -128,14 +128,14 @@ describe('桌面桥接', () => {
     await waitFor(() => expect(lyricRequests).toBe(1))
     await act(async () => { await Promise.resolve() })
 
-    // 进度节流：1s 窗口内多次 position 变化只额外推送一次（尾随最新值）
+    // 进度节流：500ms 窗口内多次 position 变化只额外推送一次（尾随最新值）
     vi.useFakeTimers()
     const before = updateLyrics.mock.calls.length
     advanceTo(1)
-    act(() => { vi.advanceTimersByTime(600) })
+    act(() => { vi.advanceTimersByTime(250) })
     advanceTo(2)
     expect(updateLyrics.mock.calls.length).toBe(before)
-    act(() => { vi.advanceTimersByTime(400) })
+    act(() => { vi.advanceTimersByTime(250) })
     expect(updateLyrics.mock.calls.length).toBe(before + 1)
     expect(lastPayload(updateLyrics).position).toBe(2)
 
@@ -168,13 +168,20 @@ describe('桌面桥接', () => {
       expect(lastPayload(updateLyrics).nextLyric).toBe('第一句')
     })
     expect(lastPayload(updateLyrics).currentLyric).toBe('')
+    expect(lastPayload(updateLyrics).lineProgress).toBe(0)
 
-    // 跳转到第二行之后：满 1s 推送，当前行为第二句、下一行为空
+    // 行内中段：5→15 区间按字数估算填充 1.5s，5.75 秒时约为 50%
     vi.useFakeTimers()
+    act(() => { rp.player.seek(5.75) })
+    act(() => { vi.advanceTimersByTime(500) })
+    expect(lastPayload(updateLyrics).lineProgress).toBeCloseTo(0.5, 2)
+
+    // 跳转到第二行之后：当前行为第二句、下一行为空，末行填充已满
     act(() => { rp.player.seek(20) })
-    act(() => { vi.advanceTimersByTime(1000) })
+    act(() => { vi.advanceTimersByTime(500) })
     const payload = lastPayload(updateLyrics)
     expect(payload.currentLyric).toBe('第二句')
     expect(payload.nextLyric).toBe('')
+    expect(payload.lineProgress).toBe(1)
   })
 })
