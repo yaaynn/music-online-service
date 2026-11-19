@@ -1,11 +1,13 @@
 // 音乐库页测试：专辑聚合渲染、专辑详情进入/返回、播放全部队列、
 // 歌手视图与歌手详情播放、空库引导链接、刷新请求携带 refresh=1
 import { describe, expect, it } from 'vitest'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { http, HttpResponse } from 'msw'
 import type { LibraryResult } from '../api/library'
+import type { PlaylistItemInput } from '../api/collection'
+import { DRAG_TRACKS_MIME } from '../collection/dragTracks'
 import { FavoritesProvider } from '../collection/FavoritesContext'
 import { PlayerProvider, usePlayer } from '../player/PlayerContext'
 import { LibraryPage } from './LibraryPage'
@@ -86,6 +88,29 @@ function renderLibrary(probe = false) {
 // 覆盖音乐库接口为指定聚合结果
 function useLibrary(result: LibraryResult): void {
   server.use(http.get('*/api/library', () => HttpResponse.json(result)))
+}
+
+// 捕获拖拽载荷：记录 setData 写入的自定义 MIME 内容，供断言拖动源携带的数据
+function captureTransfer(): { dataTransfer: DataTransfer; payload: () => PlaylistItemInput[] | null } {
+  const store = new Map<string, string>()
+  const types: string[] = []
+  const dataTransfer = {
+    types,
+    setData: (type: string, value: string) => {
+      store.set(type, value)
+      if (!types.includes(type)) types.push(type)
+    },
+    getData: (type: string) => store.get(type) ?? '',
+    effectAllowed: 'none',
+  } as unknown as DataTransfer
+  return {
+    dataTransfer,
+    // 读取载荷：未写入自定义 MIME 时返回 null
+    payload: () => {
+      const raw = store.get(DRAG_TRACKS_MIME)
+      return raw === undefined ? null : JSON.parse(raw) as PlaylistItemInput[]
+    },
+  }
 }
 
 describe('音乐库页', () => {
@@ -316,5 +341,59 @@ describe('音乐库页', () => {
     await user.click(screen.getByRole('button', { name: '清除搜索' }))
     expect(screen.getByRole('heading', { name: '专辑A' })).toBeInTheDocument()
     expect(screen.getByText('第一首')).toBeInTheDocument()
+  })
+
+  it('TestDragSourcesCarryTrackSnapshots', async () => {
+    useLibrary(sampleLibrary)
+    renderLibrary()
+    const user = userEvent.setup()
+    // 专辑卡片：拖动载荷是整张专辑的两首曲目快照
+    const card = await screen.findByRole('button', { name: /专辑A/ })
+    const albumDrag = captureTransfer()
+    fireEvent.dragStart(card, { dataTransfer: albumDrag.dataTransfer })
+    expect(albumDrag.payload()).toEqual([
+      { path: 'a/1.mp3', name: '1.mp3', title: '第一首', artist: '歌手甲', album: '专辑A' },
+      { path: 'a/2.mp3', name: '2.mp3', title: '第二首', artist: '歌手甲', album: '专辑A' },
+    ])
+    // 进入专辑详情后，单曲行只携带该曲快照
+    await user.click(card)
+    const row = screen.getByRole('button', { name: /第一首/ })
+    const trackDrag = captureTransfer()
+    fireEvent.dragStart(row, { dataTransfer: trackDrag.dataTransfer })
+    expect(trackDrag.payload()).toEqual([
+      { path: 'a/1.mp3', name: '1.mp3', title: '第一首', artist: '歌手甲', album: '专辑A' },
+    ])
+  })
+
+  it('TestDragEndClearsDraggingState', async () => {
+    useLibrary(sampleLibrary)
+    renderLibrary()
+    const card = await screen.findByRole('button', { name: /专辑B/ })
+    const transfer = captureTransfer()
+    fireEvent.dragStart(card, { dataTransfer: transfer.dataTransfer })
+    // 拖动期间源卡片带半透明标记
+    expect(card.className).toContain('dragging')
+    fireEvent.dragEnd(card, { dataTransfer: transfer.dataTransfer })
+    // 松手/取消后标记移除，避免卡片一直处于半透明
+    expect(card.className).not.toContain('dragging')
+    // 载荷只含专辑 B 自己的曲目，不会串入其他专辑的数据
+    expect(transfer.payload()).toEqual([
+      { path: 'b/1.flac', name: '1.flac', title: '', artist: '歌手乙', album: '专辑B' },
+    ])
+  })
+
+  it('TestSearchResultRowIsDraggable', async () => {
+    useLibrary(sampleLibrary)
+    renderLibrary()
+    const user = userEvent.setup()
+    await screen.findByRole('button', { name: /专辑A/ })
+    // 搜索结果复用了同一个 TrackList：单曲行同样可拖动
+    await user.type(screen.getByRole('searchbox', { name: '搜索音乐库' }), '第二首')
+    const row = await screen.findByRole('button', { name: /第二首/ })
+    const transfer = captureTransfer()
+    fireEvent.dragStart(row, { dataTransfer: transfer.dataTransfer })
+    expect(transfer.payload()).toEqual([
+      { path: 'a/2.mp3', name: '2.mp3', title: '第二首', artist: '歌手甲', album: '专辑A' },
+    ])
   })
 })

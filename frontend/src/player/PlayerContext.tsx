@@ -34,12 +34,16 @@ interface PlayerContextValue {
   missingNotice: Track | null
   // 播放列表面板是否展开：仅内存状态，不持久化
   queueOpen: boolean
+  // 隐藏的 <audio> 播放载体：供均衡器等外部音频处理挂接 Web Audio 节点
+  audioElement: HTMLAudioElement | null
   // 打开/关闭播放列表面板（同一入口切换）
   toggleQueue(): void
   // 关闭播放列表面板（遮罩点击、关闭按钮、Esc 共用）
   closeQueue(): void
   play(tracks: Track[], start: number): void
   toggle(): void
+  // 停止播放：暂停音频并回到 0:00，保留当前曲目与队列（与 clearQueue 区分）
+  stop(): void
   next(): void
   prev(): void
   setMode(m: PlayMode): void
@@ -316,6 +320,26 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       setPlaying(true)
     }
   }, [audioEl, current, playing])
+
+  // 停止：暂停音频并把进度回到起点，保留当前曲目与队列（清空队列由 clearQueue 负责）；
+  // 停止后按播放即可从 0:00 重新播放当前曲
+  const stop = useCallback(() => {
+    if (current === null) return
+    if (audioEl !== null) {
+      audioEl.pause()
+      // 直接写回 0：停止需要立即生效；媒体未就绪时该赋值只设置默认起点，不会报错
+      try {
+        audioEl.currentTime = 0
+      } catch {
+        // 个别环境不支持 seek 时仅影响进度起点，不阻断停止
+      }
+    }
+    setPlaying(false)
+    setPosition(0)
+    positionRef.current = 0
+    // 立即上报 0 进度：其他设备无需等下一次周期上报即可看到起点
+    pushPosition(0)
+  }, [audioEl, current, pushPosition])
 
   // 下一曲：随机模式任意位置随机挑一首；循环模式队尾绕回队首；
   // 顺序模式队尾不再前进、就地停止（current 不变、playing=false）
@@ -703,10 +727,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   // 上下文值随相关状态变化重建
   const value = useMemo<PlayerContextValue>(() => ({
     queue, current, playing, mode, position, duration, playError, missingNotice, queueOpen,
-    play, toggle, next, prev, setMode, seek, setVolume, dismissError, dismissMissing,
+    audioElement: audioEl,
+    play, toggle, stop, next, prev, setMode, seek, setVolume, dismissError, dismissMissing,
     removeAt, relocatePaths, clearQueue, toggleQueue, closeQueue,
   }), [queue, current, playing, mode, position, duration, playError, missingNotice, queueOpen,
-    play, toggle, next, prev, setMode, seek, setVolume, dismissError, dismissMissing,
+    audioEl,
+    play, toggle, stop, next, prev, setMode, seek, setVolume, dismissError, dismissMissing,
     removeAt, relocatePaths, clearQueue, toggleQueue, closeQueue])
 
   // 挂载 audio 元素：同时写入状态（驱动依赖它的 effect）与引用（供稳定回调读取）

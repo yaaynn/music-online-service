@@ -1,7 +1,7 @@
 // 全屏播放页测试：当前曲目信息展示、无曲目空状态、播放暂停切换、
 // 上下曲切歌、以及返回按钮回到上一页（文件页）
 import { useEffect } from 'react'
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -97,6 +97,22 @@ describe('全屏播放页', () => {
     await user.click(screen.getByRole('button', { name: '播放' }))
     expect(playSpy).toHaveBeenCalled()
     expect(screen.getByRole('button', { name: '暂停' })).toBeInTheDocument()
+  })
+
+  it('TestStopKeepsTrackAndResetsPosition', async () => {
+    renderPage(singleTrack)
+    const user = userEvent.setup()
+    const audio = document.querySelector('audio')!
+    // 模拟已播放到 30s
+    act(() => {
+      audio.currentTime = 30
+      audio.dispatchEvent(new Event('timeupdate'))
+    })
+    // 点击停止：进度归零，仍停留在本页且当前曲目不变，按钮回到播放态
+    await user.click(screen.getByRole('button', { name: '停止' }))
+    expect(audio.currentTime).toBe(0)
+    expect(screen.getByText('标题A')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '播放' })).toHaveTextContent('▶')
   })
 
   it('TestNextPrevSwitchTrack', async () => {

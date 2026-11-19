@@ -6,6 +6,8 @@ import { coverUrl } from '../api/media'
 import { FavoriteTrackButton } from '../collection/FavoriteButtons'
 import { usePlayer } from './PlayerContext'
 import type { PlayMode } from './PlayerContext'
+// 均衡器入口：使用可选上下文，未包 Provider 时（如独立渲染播放条）自动隐藏按钮
+import { useEqualizerOptional } from './EqualizerContext'
 // 时间显示与队列抽屉共用同一 mm:ss 格式化实现
 import { formatTime } from './formatTime'
 
@@ -22,8 +24,10 @@ const MODE_CYCLE: PlayMode[] = ['ordered', 'loop', 'shuffle']
 export function PlayerBar() {
   const {
     current, playing, mode, position, duration,
-    toggle, next, prev, setMode, seek, setVolume, toggleQueue,
+    toggle, stop, next, prev, setMode, seek, setVolume, toggleQueue,
   } = usePlayer()
+  // 均衡器：入口按钮与启用态提示（无 Provider 时为 null）
+  const equalizer = useEqualizerOptional()
   // 路由跳转：展开按钮前往全屏播放页
   const navigate = useNavigate()
   // 封面加载失败标记：后端 404（无封面）等情况下隐藏图片、回退占位图标
@@ -75,7 +79,7 @@ export function PlayerBar() {
       </div>
       {/* 中部组：上层控制按钮，下层进度条与时间显示，占满剩余宽度 */}
       <div className="player-center">
-        {/* 控制区：上一首 / 播放暂停 / 下一首 */}
+        {/* 控制区：上一首 / 播放暂停（暂停态显示播放三角，不显示暂停图标）/ 停止 / 下一首 */}
         <div className="player-controls">
           <button type="button" className="player-btn" aria-label="上一首" onClick={prev}>⏮</button>
           <button
@@ -84,8 +88,9 @@ export function PlayerBar() {
             aria-label={playing ? '暂停' : '播放'}
             onClick={toggle}
           >
-            {playing ? '⏸' : '⏯'}
+            {playing ? '⏸' : '▶'}
           </button>
+          <button type="button" className="player-btn" aria-label="停止" onClick={stop}>⏹</button>
           <button type="button" className="player-btn" aria-label="下一首" onClick={next}>⏭</button>
         </div>
         {/* 进度行：进度条 + 「当前 / 总时长」；时长未知时总时长显示占位符 */}
@@ -130,6 +135,41 @@ export function PlayerBar() {
           defaultValue={1}
           onChange={(e) => { setVolume(Number(e.target.value)) }}
         />
+        {/* 均衡器入口：打开全局唯一的面板；环境不支持 Web Audio 时禁用 */}
+        {equalizer !== null && (
+          <button
+            type="button"
+            className="player-btn player-eq-btn"
+            aria-label="均衡器"
+            title={!equalizer.supported
+              ? '当前环境不支持均衡器'
+              : equalizer.settings.enabled ? '均衡器（已启用）' : '均衡器'}
+            disabled={!equalizer.supported}
+            onClick={equalizer.openPanel}
+          >
+            {/* 内联 SVG 推子图标：三根竖向轨道 + 三个高低不同的滑块，
+                使用 currentColor 继承按钮颜色，避免 emoji 在不同平台样式不一致 */}
+            <svg
+              className="player-eq-icon"
+              viewBox="0 0 20 20"
+              width="18"
+              height="18"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.4"
+              strokeLinecap="round"
+              aria-hidden="true"
+            >
+              <line x1="4" y1="3" x2="4" y2="17" />
+              <line x1="10" y1="3" x2="10" y2="17" />
+              <line x1="16" y1="3" x2="16" y2="17" />
+              {/* 三个滑块：位置各不相同，直观表达各频段增益 */}
+              <line x1="1.5" y1="7" x2="6.5" y2="7" strokeWidth="2.6" />
+              <line x1="7.5" y1="12" x2="12.5" y2="12" strokeWidth="2.6" />
+              <line x1="13.5" y1="5" x2="18.5" y2="5" strokeWidth="2.6" />
+            </svg>
+          </button>
+        )}
         {/* 当前播放入口：切换全局唯一的队列抽屉 */}
         <button
           type="button"

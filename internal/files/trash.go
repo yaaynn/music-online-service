@@ -39,9 +39,9 @@ func (m *Mutator) Trash(srcs []string) []MoveResult {
 		// Join 后即 ".trash" 本身（回收站根），正是所需落点。
 		destDir := filepath.Join(TrashDirName, filepath.Dir(filepath.Clean(src)))
 
-		// 先经守门人 Resolve 解析目标目录绝对路径（防穿越），再确保其存在：
+		// 先经守门人解析目标目录绝对路径（防穿越），再确保其存在：
 		// moveOne 要求目标目录已存在且确为目录，故回收站内的父目录需提前建好
-		absDest, err := Resolve(m.root, destDir)
+		absDest, err := m.resolve(destDir)
 		if err != nil {
 			// 包装形式与 moveOne 对非法目标目录的包装保持一致，仅转成字符串逐条返回
 			err = fmt.Errorf("目标目录 %q: %w（%v）", destDir, ErrInvalidPath, err)

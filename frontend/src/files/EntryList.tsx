@@ -15,7 +15,8 @@ export type OnPlay = (entry: Entry, relPath: string) => void
 export type ListMode = 'files' | 'trash'
 
 // 条目图标：目录 📁 / 音频 🎵 / 视频 🎬 / 其他 📄（能力判定与播放同源，均取自 api/media）
-function iconOf(entry: Entry): string {
+// 导出供文件树（FileTree）复用，保持平铺列表与树形视图的图标语义一致
+export function iconOf(entry: Entry): string {
   if (entry.isDir) return '📁'
   if (isAudio(entry.name)) return '🎵'
   if (isVideo(entry.name)) return '🎬'
@@ -28,7 +29,8 @@ function playable(entry: Entry): boolean {
 }
 
 // 标签信息文本：标题 - 歌手 · 专辑（缺失部分跳过）；无标签或非音频显示 "—"
-function labelOf(entry: Entry): string {
+// 导出供文件树复用（树中同样展示标签列）
+export function labelOf(entry: Entry): string {
   const m = entry.media
   if (!m || m.title === '') return '—'
   let text = m.title
@@ -38,7 +40,8 @@ function labelOf(entry: Entry): string {
 }
 
 // 字节数 → 人类可读大小（B/KB/MB/GB，保留一位小数）
-function formatSize(size: number): string {
+// 导出供文件树复用，保证两处体积展示格式一致
+export function formatSize(size: number): string {
   if (size < 1024) return `${size} B`
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
   if (size < 1024 * 1024 * 1024) return `${(size / 1024 / 1024).toFixed(1)} MB`
@@ -71,7 +74,8 @@ export function encodePathSegments(path: string): string {
 // 下载点击：<a> 下载不经过 api()，拿不到 401，先经 me() 确认会话。
 // 401 会广播 UNAUTHORIZED_EVENT 触发全局登录重定向；此时绝不发起下载，
 // 否则会下载到内容为 {"error":"未登录"} 的文件。网络异常时 ensureAuthorized 静默返回，照常下载
-async function handleDownload(e: MouseEvent<HTMLAnchorElement>, relPath: string): Promise<void> {
+// 导出供文件树复用：树内下载链接同样需要先校验会话，避免下载到未登录错误页
+export async function handleDownload(e: MouseEvent<HTMLAnchorElement>, relPath: string): Promise<void> {
   // 保留 href 供右键/新标签使用，左键点击走会话校验后的手动导航
   e.preventDefault()
   let unauthorized = false
@@ -88,7 +92,8 @@ async function handleDownload(e: MouseEvent<HTMLAnchorElement>, relPath: string)
 }
 
 // 操作列：trash 模式只显示"恢复"；files 模式按需渲染播放（仅音视频行）、下载（仅文件行）
-// 与重命名/移动/删除（仅在父组件传入对应回调时渲染）；只读库条目不渲染任何写操作按钮。
+// (只在父组件传入对应回调时渲染)；只读库的挂载根条目不渲染任何写操作按钮
+// （库内普通文件可以正常改名/移动/删除，只读库仅限制上传）。
 // 行按钮的 aria-label 带条目名，避免与工具栏按钮或其他行的同名按钮在无障碍查询时混淆
 function renderActions(entry: Entry, relPath: string, mode: ListMode, handlers: {
   onPlay: OnPlay
@@ -129,17 +134,17 @@ function renderActions(entry: Entry, relPath: string, mode: ListMode, handlers: 
           下载
         </a>
       )}
-      {!entry.readOnly && onRename && (
+      {!entry.mount && onRename && (
         <button type="button" className="entry-action" aria-label={`重命名 ${entry.name}`} onClick={() => onRename(relPath)}>
           重命名
         </button>
       )}
-      {!entry.readOnly && onMove && (
+      {!entry.mount && onMove && (
         <button type="button" className="entry-action" aria-label={`移动 ${entry.name}`} onClick={() => onMove(relPath)}>
           移动
         </button>
       )}
-      {!entry.readOnly && onDelete && (
+      {!entry.mount && onDelete && (
         <button type="button" className="entry-action" aria-label={`删除 ${entry.name}`} onClick={() => onDelete(relPath)}>
           删除
         </button>
@@ -202,10 +207,10 @@ export function EntryList({
             // 音频行附带 data-path，便于播放器相关测试定位
             <tr key={entry.name} data-path={isAudio(entry.name) ? relPath : undefined}>
               {/* 复选框列：勾选状态由父组件持有（以相对路径为键），此处只上报变更；
-                  只读库条目不渲染复选框，避免被批量移动/删除选中 */}
+                  只读库的挂载根不渲染复选框，避免被批量移动/删除选中 */}
               {onToggleSelect && (
                 <td className="entry-col-select">
-                  {!entry.readOnly && (
+                  {!entry.mount && (
                     <input
                       type="checkbox"
                       aria-label={`选择 ${entry.name}`}

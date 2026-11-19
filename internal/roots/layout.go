@@ -39,6 +39,27 @@ func NewSingle(storage string) *Layout {
 	return New(storage, nil)
 }
 
+// IsMountRoot 判断虚拟相对路径 rel 是否恰好是某个只读库的挂载根（顶层目录）。
+// 挂载根本身不能改名、移动或删除：那等于直接操作库的物理目录，会让整个库失联。
+// 库内部的文件与子目录返回 false，可正常参与写操作。
+func (l *Layout) IsMountRoot(rel string) bool {
+	// 绝对路径不是合法的虚拟路径；与 Resolve 的约定保持一致
+	if filepath.IsAbs(rel) {
+		return false
+	}
+	cleaned := filepath.Clean(rel)
+	// 根目录或含分隔符的路径都不是挂载根（只有顶层单段名才是）
+	if cleaned == "." || strings.ContainsRune(cleaned, filepath.Separator) {
+		return false
+	}
+	for _, lib := range l.Libraries {
+		if strings.EqualFold(cleaned, lib.Name) {
+			return true
+		}
+	}
+	return false
+}
+
 // Resolve 把虚拟相对路径 rel 解析为物理绝对路径，并返回该路径是否位于只读库内。
 // 规则：
 //   - rel 必须是相对路径（拒绝绝对路径），其余非法形态统一报错；

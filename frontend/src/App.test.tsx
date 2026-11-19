@@ -23,6 +23,12 @@ describe('App 路由骨架', () => {
     expect(screen.getByRole('link', { name: '回收站' })).toBeInTheDocument()
     // 侧栏新增全屏播放入口；无当前曲目时链接名仅为基础文案
     expect(screen.getByRole('link', { name: '正在播放' })).toBeInTheDocument()
+    // 侧栏歌单列表：「我的歌单」区必须位于「音乐库」菜单项上方（DOM 顺序）
+    const playlistHeading = screen.getByRole('heading', { name: '我的歌单' })
+    expect(
+      playlistHeading.compareDocumentPosition(screen.getByRole('link', { name: '音乐库' }))
+      & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
     expect(screen.getByRole('button', { name: '登出' })).toBeInTheDocument()
   })
 })

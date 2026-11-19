@@ -30,9 +30,10 @@ type LyricLine struct {
 
 // LyricsResult 是歌词查询接口的响应体，字段名已由 API 契约锁定。
 type LyricsResult struct {
-	Synced bool        `json:"synced"` // 是否存在时间轴
-	Source string      `json:"source"` // 歌词来源："lrc" / "embedded" / "none"
-	Lines  []LyricLine `json:"lines"`  // 歌词行；无歌词时为空数组（不能为 null）
+	Synced      bool        `json:"synced"`                // 是否存在时间轴
+	Source      string      `json:"source"`                // 歌词来源："lrc" / "embedded" / "bound" / "none"
+	Lines       []LyricLine `json:"lines"`                 // 歌词行；无歌词时为空数组（不能为 null）
+	Translation []LyricLine `json:"translation,omitempty"` // 翻译歌词行（仅关联歌词可能带翻译）
 }
 
 // lrcTimeRe 匹配时间标签内容：[mm:ss]、[mm:ss.xx]、[mm:ss:xx]。
@@ -248,6 +249,12 @@ func readLRCFile(absPath string) (LyricsResult, bool) {
 	}
 	lines, synced := ParseLRC(decodeTextBytes(data))
 	return LyricsResult{Synced: synced, Source: "lrc", Lines: lines}, true
+}
+
+// DecodeText 把歌词/字幕文件字节统一解码为 UTF-8，
+// 供歌词检索等外部模块复用与 .lrc 读取完全一致的 BOM/GBK 处理。
+func DecodeText(data []byte) string {
+	return decodeTextBytes(data)
 }
 
 // decodeTextBytes 把歌词/字幕文件字节统一解码为 UTF-8 文本（两个读取路径共用）：

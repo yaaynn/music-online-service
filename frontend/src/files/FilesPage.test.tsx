@@ -1,5 +1,5 @@
-// 目录浏览页测试：条目渲染、URL→请求同步（语义值与原始编码 query）、面包屑导航、
-// 特殊字符文件名（引号/空格/前导点）、空目录与错误分支、播放接入（音频入队/视频模态），
+// 目录浏览页测试：文件树渲染、URL→请求同步（语义值与原始编码 query、逐级展开祖先链）、
+// 面包屑导航、特殊字符文件名（引号/空格/前导点）、空目录与错误分支、播放接入（音频入队/视频模态），
 // 以及文件操作（新建文件夹/重命名/多选进回收站/批量移动）的请求契约与 UI 反馈
 import { describe, expect, it, vi } from 'vitest'
 import { act, screen, waitFor, within } from '@testing-library/react'
@@ -93,39 +93,39 @@ describe('目录浏览页', () => {
   })
 
   it('TestUrlSyncDirect', async () => {
-    // 直接以深层路径进入：列表请求的 path query 必须等于 URL 通配段 a/b
+    // 直接以深层路径进入：文件树会从根逐级展开，依次请求根 ''、祖先 a、当前目录 a/b；
+    // 深层路径的 path query 必须等于 encodeURIComponent('a/b') 的形态
     const { paths, urls } = trackListRequests()
     renderFilesPage('/files/a/b')
     await waitFor(() => {
-      // 语义值断言：解码后的路径等于 a/b
-      expect(paths).toEqual(['a/b'])
+      // 语义值断言：请求序列按层级推进，最后一项为 a/b
+      expect(paths).toEqual(['', 'a', 'a/b'])
       // 编码契约断言：原始 query 串必须保留 encodeURIComponent('a/b') 的形态 a%2Fb。
       // 若实现漏掉 encodeURIComponent，'/' 不会在 query 中被编码（URL 解析器不编码子分隔符），
       // request.url 将出现裸 'path=a/b'，此断言即失败，可钉住编码契约
-      expect(urls[0]).toContain('path=a%2Fb')
+      expect(urls.some((url) => url.includes('path=a%2Fb'))).toBe(true)
     })
   })
 
   it('TestUrlSyncEncodedChars', async () => {
     // 含中文与空格的路径：原始 query 串必须是 URL 编码形态（空格为 %20、中文为 percent 编码，
     // 期望值直接由 encodeURIComponent 计算得到），不出现裸中文或裸空格
-    const { urls } = trackListRequests()
+    const { paths, urls } = trackListRequests()
     renderFilesPage('/files/歌 曲')
-    await waitFor(() =>
-      expect(urls[0]).toContain(`path=${encodeURIComponent('歌 曲')}`),
-    )
+    await waitFor(() => expect(paths).toEqual(['', '歌 曲']))
+    expect(urls.some((url) => url.includes(`path=${encodeURIComponent('歌 曲')}`))).toBe(true)
   })
 
   it('TestBreadcrumbNavigation', async () => {
     const { paths } = trackListRequests()
     renderFilesPage('/files/a/b')
-    // 等首次请求完成后，点击面包屑中的 a
-    await waitFor(() => expect(paths).toEqual(['a/b']))
+    // 等文件树逐级加载完成（根 '' → a → a/b）
+    await waitFor(() => expect(paths).toEqual(['', 'a', 'a/b']))
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: 'a' }))
-    // 路由变为 /files/a，并以 path=a 重新请求列表
+    // 路由变为 /files/a；该目录已在树中缓存，不再产生新的列表请求
     await waitFor(() => expect(getTestLocation()).toBe('/files/a'))
-    await waitFor(() => expect(paths).toEqual(['a/b', 'a']))
+    expect(paths).toEqual(['', 'a', 'a/b'])
   })
 
   it('TestSpecialCharsName', async () => {
@@ -188,14 +188,16 @@ describe('目录浏览页', () => {
     // 面包屑跳转同样必须按 URL path 段编码：目录名含 # 时否则会被解析成 hash 而无法进入
     const { paths, urls } = trackListRequests()
     renderFilesPage(`/files/${encodeURIComponent('a#b')}/c`)
-    await waitFor(() => expect(paths).toEqual(['a#b/c']))
+    // 树从根逐级展开到当前目录
+    await waitFor(() => expect(paths).toEqual(['', 'a#b', 'a#b/c']))
     const user = userEvent.setup()
     // 点击面包屑中的 a#b（进入上级目录）
     await user.click(screen.getByRole('button', { name: 'a#b' }))
     // URL 为编码形态（# 被编码为 %23）
     await waitFor(() => expect(getTestLocation()).toBe(`/files/${encodeURIComponent('a#b')}`))
+    // 祖先目录已在树中缓存，点击面包屑不再产生新请求
+    expect(paths).toEqual(['', 'a#b', 'a#b/c'])
     // API path 保持原始语义值，query 中为编码形态
-    await waitFor(() => expect(paths).toEqual(['a#b/c', 'a#b']))
     expect(urls[1]).toContain(`path=${encodeURIComponent('a#b')}`)
   })
 
@@ -237,9 +239,10 @@ describe('目录浏览页 · 播放接入', () => {
     )
     renderFilesPage('/files', true)
     const user = userEvent.setup()
-    // 点击 a.mp3 行的播放按钮（行经文件名文本定位）
-    const row = (await screen.findByText('a.mp3')).closest('tr')!
-    await user.click(within(row).getByRole('button', { name: '播放' }))
+    // 点击文件名即播放（树中文件名本身就是播放按钮）
+    await user.click(await screen.findByRole('button', { name: '播放 a.mp3' }))
+    // 非音视频文件不显示：note.txt 既不出现在树中，也不会进入播放队列
+    expect(screen.queryByText('note.txt')).not.toBeInTheDocument()
     // 探针观察：队列长度为 2（仅音频）、目录顺序、起始项为 a.mp3
     await waitFor(() => expect(latestPlayer!.queue).toHaveLength(2))
     expect(latestPlayer!.queue[0].path).toBe('a.mp3')
@@ -256,9 +259,8 @@ describe('目录浏览页 · 播放接入', () => {
     )
     renderFilesPage('/files')
     const user = userEvent.setup()
-    // 点击视频行的播放按钮 → 打开视频模态
-    const row = (await screen.findByText('b.mp4')).closest('tr')!
-    await user.click(within(row).getByRole('button', { name: '播放' }))
+    // 点击文件名（树中文件名即播放入口）→ 打开视频模态
+    await user.click(await screen.findByRole('button', { name: '播放 b.mp4' }))
     // 出现 <video> 元素且源为该视频的流地址
     const video = document.querySelector('video')
     expect(video).not.toBeNull()
@@ -279,9 +281,8 @@ describe('目录浏览页 · 播放接入', () => {
     )
     renderFilesPage('/files')
     const user = userEvent.setup()
-    // 点视频行的播放按钮 → 打开模态，再模拟浏览器加载失败派发的 error 事件
-    const row = (await screen.findByText('b.mp4')).closest('tr')!
-    await user.click(within(row).getByRole('button', { name: '播放' }))
+    // 点文件名 → 打开模态，再模拟浏览器加载失败派发的 error 事件
+    await user.click(await screen.findByRole('button', { name: '播放 b.mp4' }))
     const video = document.querySelector('video')!
     act(() => { video.dispatchEvent(new Event('error')) })
     // 异步探测完成后切换为缺失提示：包含文件名与完整路径
@@ -304,8 +305,7 @@ describe('目录浏览页 · 播放接入', () => {
     )
     renderFilesPage('/files')
     const user = userEvent.setup()
-    const row = (await screen.findByText('b.mp4')).closest('tr')!
-    await user.click(within(row).getByRole('button', { name: '播放' }))
+    await user.click(await screen.findByRole('button', { name: '播放 b.mp4' }))
     const video = document.querySelector('video')!
     act(() => { video.dispatchEvent(new Event('error')) })
     // 探测结果为文件存在 → 展示格式不支持文案与下载链接
@@ -333,14 +333,12 @@ describe('目录浏览页 · 播放接入', () => {
     audio.play = () => { paused = false; return Promise.resolve() }
     audio.pause = () => { paused = true }
     const user = userEvent.setup()
-    // 先播放音频
-    const audioRow = (await screen.findByText('a.mp3')).closest('tr')!
-    await user.click(within(audioRow).getByRole('button', { name: '播放' }))
+    // 先播放音频（点击文件名）
+    await user.click(await screen.findByRole('button', { name: '播放 a.mp3' }))
     await waitFor(() => expect(latestPlayer!.playing).toBe(true))
     expect(audio.paused).toBe(false)
-    // 再点视频播放 → 音频被暂停、视频模态打开
-    const videoRow = screen.getByText('b.mp4').closest('tr')!
-    await user.click(within(videoRow).getByRole('button', { name: '播放' }))
+    // 再点视频 → 音频被暂停、视频模态打开
+    await user.click(screen.getByRole('button', { name: '播放 b.mp4' }))
     expect(document.querySelector('video')).not.toBeNull()
     expect(audio.paused).toBe(true)
     view.unmount()
@@ -354,16 +352,44 @@ describe('目录浏览页 · 文件操作', () => {
   }
 
   // 覆盖目录列表接口为固定条目，同时收集每次请求的 path
-  // （供"操作成功后重新拉列表"断言；文件操作用例不能复用 trackListRequests，因其固定返回 []）
-  function trackEntries(entries: Entry[]): { paths: string[] } {
+  // （供"操作成功后重新拉列表"断言；文件操作用例不能复用 trackListRequests，因其固定返回 []）。
+  // 文件树靠父目录中的目录条目才能渲染子节点，因此目标目录 dir 的每一级祖先都要返回
+  // 通往目标的下一级目录条目；测试条目只挂在 dir 上，避免同名条目在根层与子层重复渲染
+  function trackEntries(entries: Entry[], dir = 'a'): { paths: string[] } {
     const paths: string[] = []
     server.use(
       http.get('*/api/files', ({ request }) => {
-        paths.push(new URL(request.url).searchParams.get('path') ?? '')
-        return fileList(entries)
+        const path = new URL(request.url).searchParams.get('path') ?? ''
+        paths.push(path)
+        // 目标目录：返回测试条目
+        if (path === dir) return fileList(entries)
+        // 祖先目录：返回通往目标的下一级目录条目，让树能逐级展开出目标节点
+        if (dir !== '' && (path === '' || dir.startsWith(`${path}/`))) {
+          const rest = path === '' ? dir : dir.slice(path.length + 1)
+          const next = rest.split('/')[0]
+          return fileList([
+            {
+              name: next,
+              isDir: true,
+              size: 0,
+              modTime: '2026-01-01T00:00:00Z',
+              media: null,
+              readOnly: false,
+            },
+          ])
+        }
+        return fileList([])
       }),
     )
     return { paths }
+  }
+
+  // 目录请求计数断言：文件树的各层目录在同一轮加载中并发请求，先手顺序不作保证，
+  // 因此只断言"每个目录分别被请求了多少次"（比顺序断言更贴近实际契约）
+  function expectCounts(paths: string[], counts: Record<string, number>) {
+    for (const [dir, times] of Object.entries(counts)) {
+      expect(paths.filter((path) => path === dir)).toHaveLength(times)
+    }
   }
 
   it('TestNewFolder', async () => {
@@ -377,7 +403,8 @@ describe('目录浏览页 · 文件操作', () => {
       }),
     )
     renderFilesPage('/files/a')
-    await waitFor(() => expect(paths).toEqual(['a']))
+    // 文件树加载根与当前目录 a 各一次
+    await waitFor(() => expectCounts(paths, { '': 1, a: 1 }))
     const user = userEvent.setup()
     // 点"新建文件夹" → 输入目录名 → 确定
     await user.click(screen.getByRole('button', { name: '新建文件夹' }))
@@ -385,8 +412,8 @@ describe('目录浏览页 · 文件操作', () => {
     await user.click(screen.getByRole('button', { name: '确定' }))
     // 契约断言：当前目录 a 下新建 → body {path:"a/新目录"}
     await waitFor(() => expect(bodies).toEqual([{ path: 'a/新目录' }]))
-    // 成功后重新拉列表，且对话框关闭
-    await waitFor(() => expect(paths).toEqual(['a', 'a']))
+    // 成功后刷新：树清空重拉，根与当前目录各再请求一次，且对话框关闭
+    await waitFor(() => expectCounts(paths, { '': 2, a: 2 }))
     expect(screen.queryByLabelText('目录名')).not.toBeInTheDocument()
   })
 
@@ -398,8 +425,9 @@ describe('目录浏览页 · 文件操作', () => {
         HttpResponse.json({ error: '目录已存在' }, { status: 409 })),
     )
     renderFilesPage('/files/a')
-    // 等列表加载完成（工具栏写入口在加载完成后才渲染）
-    expect(await screen.findByText('空目录')).toBeInTheDocument()
+    // 等文件树加载完成（工具栏写入口在当前目录加载完成后才渲染）；
+    // 根层与当前目录都为空，各有一次"空目录"提示
+    expect((await screen.findAllByText('空目录')).length).toBeGreaterThan(0)
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: '新建文件夹' }))
     await user.type(screen.getByLabelText('目录名'), '新目录')
@@ -432,32 +460,32 @@ describe('目录浏览页 · 文件操作', () => {
   })
 
   it('TestRename', async () => {
-    const { paths } = trackEntries([fileEntry('旧.txt')])
+    const { paths } = trackEntries([fileEntry('旧.mp3')])
     const bodies: unknown[] = []
     server.use(
       http.post('*/api/files/rename', async ({ request }) => {
         bodies.push(await request.json())
-        return HttpResponse.json({ path: 'a/新 名.txt' })
+        return HttpResponse.json({ path: 'a/新 名.mp3' })
       }),
     )
     renderFilesPage('/files/a')
-    await screen.findByText('旧.txt')
+    await screen.findByText('旧.mp3')
     const user = userEvent.setup()
     // 行内"重命名"按钮（aria-label 带条目名，避免与工具栏/其他行重名）
-    await user.click(screen.getByRole('button', { name: '重命名 旧.txt' }))
+    await user.click(screen.getByRole('button', { name: '重命名 旧.mp3' }))
     // 对话框预填原名称，改为含空格的新名称
     const input = screen.getByLabelText('新名称')
-    expect(input).toHaveValue('旧.txt')
+    expect(input).toHaveValue('旧.mp3')
     await user.clear(input)
-    await user.type(input, '新 名.txt')
+    await user.type(input, '新 名.mp3')
     await user.click(screen.getByRole('button', { name: '确定' }))
-    // 契约断言：body {path:"a/旧.txt",newName:"新 名.txt"}，成功后刷新列表
-    await waitFor(() => expect(bodies).toEqual([{ path: 'a/旧.txt', newName: '新 名.txt' }]))
-    await waitFor(() => expect(paths).toEqual(['a', 'a']))
+    // 契约断言：body {path:"a/旧.mp3",newName:"新 名.mp3"}，成功后刷新树
+    await waitFor(() => expect(bodies).toEqual([{ path: 'a/旧.mp3', newName: '新 名.mp3' }]))
+    await waitFor(() => expectCounts(paths, { '': 2, a: 2 }))
   })
 
   it('TestMultiSelectAndTrash', async () => {
-    const { paths } = trackEntries([fileEntry('f1.txt'), fileEntry('f2.txt')])
+    const { paths } = trackEntries([fileEntry('f1.mp3'), fileEntry('f2.mp3')])
     const bodies: unknown[] = []
     server.use(
       http.post('*/api/files/trash', async ({ request }) => {
@@ -466,42 +494,42 @@ describe('目录浏览页 · 文件操作', () => {
       }),
     )
     renderFilesPage('/files/a')
-    await screen.findByText('f1.txt')
+    await screen.findByText('f1.mp3')
     const user = userEvent.setup()
     // 勾选 2 项 → 工具栏"删除" → 确认框确认
-    await user.click(screen.getByRole('checkbox', { name: '选择 f1.txt' }))
-    await user.click(screen.getByRole('checkbox', { name: '选择 f2.txt' }))
+    await user.click(screen.getByRole('checkbox', { name: '选择 f1.mp3' }))
+    await user.click(screen.getByRole('checkbox', { name: '选择 f2.mp3' }))
     await user.click(screen.getByRole('button', { name: '删除' }))
     await user.click(screen.getByRole('button', { name: '确定' }))
-    // 契约断言：body {paths:["a/f1.txt","a/f2.txt"]}，成功后刷新列表
-    await waitFor(() => expect(bodies).toEqual([{ paths: ['a/f1.txt', 'a/f2.txt'] }]))
-    await waitFor(() => expect(paths).toEqual(['a', 'a']))
+    // 契约断言：body {paths:["a/f1.mp3","a/f2.mp3"]}，成功后刷新树
+    await waitFor(() => expect(bodies).toEqual([{ paths: ['a/f1.mp3', 'a/f2.mp3'] }]))
+    await waitFor(() => expectCounts(paths, { '': 2, a: 2 }))
   })
 
   it('TestTrashPartialFail', async () => {
-    const { paths } = trackEntries([fileEntry('f1.txt'), fileEntry('f2.txt')])
+    const { paths } = trackEntries([fileEntry('f1.mp3'), fileEntry('f2.mp3')])
     // trash 返回逐项结果：1 项成功、1 项失败
     server.use(
       http.post('*/api/files/trash', () =>
         HttpResponse.json([
-          { src: 'a/f1.txt', ok: true, finalPath: '.trash/a/f1.txt' },
-          { src: 'a/f2.txt', ok: false, error: '系统找不到指定的路径' },
+          { src: 'a/f1.mp3', ok: true, finalPath: '.trash/a/f1.mp3' },
+          { src: 'a/f2.mp3', ok: false, error: '系统找不到指定的路径' },
         ])),
     )
     renderFilesPage('/files/a')
-    await screen.findByText('f1.txt')
+    await screen.findByText('f1.mp3')
     const user = userEvent.setup()
-    await user.click(screen.getByRole('checkbox', { name: '选择 f1.txt' }))
-    await user.click(screen.getByRole('checkbox', { name: '选择 f2.txt' }))
+    await user.click(screen.getByRole('checkbox', { name: '选择 f1.mp3' }))
+    await user.click(screen.getByRole('checkbox', { name: '选择 f2.mp3' }))
     await user.click(screen.getByRole('button', { name: '删除' }))
     await user.click(screen.getByRole('button', { name: '确定' }))
     // 批量结果汇总提示：成功 n 项 + 失败列表逐条 error 文案
     expect(await screen.findByText('1 项已移入回收站，1 项失败：系统找不到指定的路径')).toBeInTheDocument()
-    await waitFor(() => expect(paths).toEqual(['a', 'a']))
+    await waitFor(() => expectCounts(paths, { '': 2, a: 2 }))
   })
 
   it('TestMoveDialog', async () => {
-    trackEntries([fileEntry('f1.txt')])
+    trackEntries([fileEntry('f1.mp3')])
     const bodies: unknown[] = []
     server.use(
       http.post('*/api/files/move', async ({ request }) => {
@@ -510,15 +538,15 @@ describe('目录浏览页 · 文件操作', () => {
       }),
     )
     renderFilesPage('/files/a')
-    await screen.findByText('f1.txt')
+    await screen.findByText('f1.mp3')
     const user = userEvent.setup()
     // 勾选 1 项 → 工具栏"移动" → 输入目标目录 b → 确定
-    await user.click(screen.getByRole('checkbox', { name: '选择 f1.txt' }))
+    await user.click(screen.getByRole('checkbox', { name: '选择 f1.mp3' }))
     await user.click(screen.getByRole('button', { name: '移动' }))
     await user.type(screen.getByLabelText('目标目录'), 'b')
     await user.click(screen.getByRole('button', { name: '确定' }))
-    // 契约断言：body {paths:["a/f1.txt"],destDir:"b"}
-    await waitFor(() => expect(bodies).toEqual([{ paths: ['a/f1.txt'], destDir: 'b' }]))
+    // 契约断言：body {paths:["a/f1.mp3"],destDir:"b"}
+    await waitFor(() => expect(bodies).toEqual([{ paths: ['a/f1.mp3'], destDir: 'b' }]))
   })
 
   it('TestRenameFollowsQueue', async () => {
@@ -546,8 +574,8 @@ describe('目录浏览页 · 文件操作', () => {
     // 队列路径跟随新路径（含空格原样保留），未命中的曲目不受影响
     await waitFor(() => expect(latestPlayer!.queue[0].path).toBe('a/新 名.mp3'))
     expect(latestPlayer!.queue[1].path).toBe('a/其他.mp3')
-    // 列表照常刷新
-    await waitFor(() => expect(paths).toEqual(['a', 'a']))
+    // 列表照常刷新（树清空后根与当前目录各重拉一次）
+    await waitFor(() => expectCounts(paths, { '': 2, a: 2 }))
   })
 
   it('TestMoveFollowsQueue', async () => {
@@ -608,31 +636,60 @@ describe('目录浏览页 · 文件操作', () => {
   })
 
   it('TestTrashAllFailNotifiesNothing', async () => {
-    const { paths } = trackEntries([fileEntry('f1.txt')])
+    const { paths } = trackEntries([fileEntry('f1.mp3')])
     // 全部失败时没有任何数据变化，不应广播刷新
     server.use(
       http.post('*/api/files/trash', () =>
-        HttpResponse.json([{ src: 'a/f1.txt', ok: false, error: '系统找不到指定的路径' }])),
+        HttpResponse.json([{ src: 'a/f1.mp3', ok: false, error: '系统找不到指定的路径' }])),
     )
     filesChangedCount = 0
     renderFilesPage('/files/a', false, true)
-    await screen.findByText('f1.txt')
+    await screen.findByText('f1.mp3')
     const user = userEvent.setup()
-    await user.click(screen.getByRole('checkbox', { name: '选择 f1.txt' }))
+    await user.click(screen.getByRole('checkbox', { name: '选择 f1.mp3' }))
     await user.click(screen.getByRole('button', { name: '删除' }))
     await user.click(screen.getByRole('button', { name: '确定' }))
     // 等操作完成并越过 300ms 合并窗口后仍未收到广播
-    await waitFor(() => expect(paths).toEqual(['a', 'a']))
+    await waitFor(() => expectCounts(paths, { '': 2, a: 2 }))
     await new Promise((resolve) => setTimeout(resolve, 400))
     expect(filesChangedCount).toBe(0)
   })
 
-  it('TestReadOnlyLibraryHidesWriteActions', async () => {
-    // 只读库目录：响应 readOnly=true，工具栏写入口与行内写操作全部隐藏，
-    // 但播放/下载等只读操作仍然可用
+  it('TestDedupeEntryOpensDialog', async () => {
+    // 工具栏「查找重复文件」入口：点击后打开去重面板（初始为扫描表单，不自动发请求）
+    // 当前目录为根，trackEntries 的目标目录同步设为 ''，根层才会直接返回空列表
+    trackEntries([], '')
+    renderFilesPage('/files')
+    expect(await screen.findByText('空目录')).toBeInTheDocument()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '查找重复文件' }))
+    expect(screen.getByRole('dialog', { name: '查找重复文件' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '开始扫描' })).toBeInTheDocument()
+    // 关闭按钮移除面板
+    await user.click(screen.getByRole('button', { name: '关闭' }))
+    expect(screen.queryByRole('dialog', { name: '查找重复文件' })).not.toBeInTheDocument()
+  })
+
+  it('TestReadOnlyLibraryAllowsWritesButHidesUpload', async () => {
+    // 只读库目录：只能限制上传；新建文件夹、行内改名/移动/删除与勾选都必须可用。
+    // 根层返回只读库挂载条目，库内目录返回曲目（按 path 区分，避免同名条目在根层重复渲染）
     server.use(
-      http.get('*/api/files', () =>
-        fileList([
+      http.get('*/api/files', ({ request }) => {
+        const path = new URL(request.url).searchParams.get('path') ?? ''
+        if (path === '') {
+          return fileList([
+            {
+              name: 'Music',
+              isDir: true,
+              size: 0,
+              modTime: '2026-01-01T00:00:00Z',
+              media: null,
+              readOnly: true,
+              mount: true,
+            },
+          ])
+        }
+        return fileList([
           {
             name: 'song.mp3',
             isDir: false,
@@ -641,30 +698,33 @@ describe('目录浏览页 · 文件操作', () => {
             media: { title: '歌曲', artist: '', album: '', hasCover: false, duration: 0 },
             readOnly: true,
           },
-        ], true)),
+        ], true)
+      }),
     )
     renderFilesPage('/files/Music')
 
     expect(await screen.findByText('song.mp3')).toBeInTheDocument()
-    // 工具栏：只读库不渲染新建文件夹与上传
-    expect(screen.queryByRole('button', { name: '新建文件夹' })).not.toBeInTheDocument()
+    // 工具栏：新建文件夹可用，上传入口隐藏（只读库无法上传）
+    expect(screen.getByRole('button', { name: '新建文件夹' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '上传' })).not.toBeInTheDocument()
-    // 行内：不渲染重命名/移动/删除，也不渲染复选框
-    expect(screen.queryByRole('button', { name: '重命名 song.mp3' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '移动 song.mp3' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '删除 song.mp3' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('checkbox', { name: '选择 song.mp3' })).not.toBeInTheDocument()
-    // 只读操作保留
-    expect(screen.getByRole('button', { name: '播放' })).toBeInTheDocument()
+    // 行内：改名/移动/删除与复选框全部可用
+    expect(screen.getByRole('button', { name: '重命名 song.mp3' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '移动 song.mp3' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '删除 song.mp3' })).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: '选择 song.mp3' })).toBeInTheDocument()
+    // 只读操作保留（树中文件名本身就是播放按钮）
+    expect(screen.getByRole('button', { name: '播放 song.mp3' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '下载' })).toBeInTheDocument()
+    // 去重入口同样可用（库内重复文件可以移入备份目录）
+    expect(screen.getByRole('button', { name: '查找重复文件' })).toBeInTheDocument()
   })
 
   it('TestReadOnlyMountEntryNotSelectable', async () => {
-    // 根目录中的只读库挂载条目：不可勾选、无写操作；可写目录的条目行为不变
+    // 根目录中的只读库挂载条目：mount=true，不可勾选、无写操作；普通目录不受影响
     server.use(
       http.get('*/api/files', () =>
         fileList([
-          { name: 'Music', isDir: true, size: 0, modTime: '2026-01-01T00:00:00Z', media: null, readOnly: true },
+          { name: 'Music', isDir: true, size: 0, modTime: '2026-01-01T00:00:00Z', media: null, readOnly: true, mount: true },
           { name: 'local', isDir: true, size: 0, modTime: '2026-01-01T00:00:00Z', media: null, readOnly: false },
         ])),
     )
@@ -689,10 +749,10 @@ describe('目录浏览页 · 文件操作', () => {
     const { paths } = trackEntries([fileEntry('f1.mp3')])
     renderFilesPage('/files/a')
     expect(await screen.findByText('f1.mp3')).toBeInTheDocument()
-    // 本页广播：等待越过 300ms 合并窗口后仍无额外请求
+    // 本页广播：等待越过 300ms 合并窗口后仍无额外请求（树分别加载了根 '' 与目录 a）
     act(() => { notifyFilesChanged() })
     await new Promise((resolve) => setTimeout(resolve, 400))
-    expect(paths).toEqual(['a'])
+    expectCounts(paths, { '': 1, a: 1 })
     // 勾选一项后模拟其他标签页的 storage 广播
     const user = userEvent.setup()
     await user.click(screen.getByRole('checkbox', { name: '选择 f1.mp3' }))
@@ -700,8 +760,8 @@ describe('目录浏览页 · 文件操作', () => {
     act(() => {
       window.dispatchEvent(new StorageEvent('storage', { key: 'mos:files-changed-at' }))
     })
-    // 列表重拉一次，且多选被清空（外部变更后旧路径可能已失效）
-    await waitFor(() => expect(paths).toEqual(['a', 'a']), { timeout: 2000 })
+    // 树清空后重拉：根与当前目录各再请求一次，且多选被清空（外部变更后旧路径可能已失效）
+    await waitFor(() => expectCounts(paths, { '': 2, a: 2 }), { timeout: 2000 })
     await waitFor(() => expect(screen.queryByRole('button', { name: '移动' })).not.toBeInTheDocument())
   })
 })

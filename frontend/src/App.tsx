@@ -8,6 +8,7 @@ import { PlaylistDetailPage, PlaylistsPage } from './collection/PlaylistsPage'
 import { FavoritesPage } from './collection/FavoritesPage'
 import { FilesPage } from './files/FilesPage'
 import { TrashPage } from './trash/TrashPage'
+import { TagFixPage } from './tagfix/TagFixPage'
 import { PlayingPage } from './player/PlayingPage'
 
 export default function App() {
@@ -31,6 +32,8 @@ export default function App() {
           <Route path="/files/*" element={<FilesPage />} />
           {/* 回收站页：被删条目列表与恢复，路径保持 /trash/* 通配 */}
           <Route path="/trash/*" element={<TrashPage />} />
+          {/* 标签修复工具页：扫描乱码标签、人工抉择后输出副本或原地改写 */}
+          <Route path="/tools/tagfix" element={<TagFixPage />} />
           {/* 全屏播放页：展示当前曲目、歌词与控制，路径保持精确 /playing */}
           <Route path="/playing" element={<PlayingPage />} />
         </Route>

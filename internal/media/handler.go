@@ -9,6 +9,29 @@ import (
 	"music-online-service/internal/roots"
 )
 
+// BoundLyrics 是外部歌词关联库注入的「优先歌词来源」：
+// 命中已关联歌词时返回结果与 true；未关联时返回 false，
+// 由内置来源（同名 .lrc → 内嵌歌词）继续兜底。
+type BoundLyrics interface {
+	AssociatedLyrics(absPath, virtualPath string) (LyricsResult, bool)
+}
+
+// Handler 是媒体域路由处理器；bound 允许装配方注入歌词关联库。
+type Handler struct {
+	mux   *http.ServeMux
+	bound BoundLyrics
+}
+
+// SetBoundLyrics 注入已关联歌词的读取器，需在开始提供服务前调用一次。
+func (h *Handler) SetBoundLyrics(b BoundLyrics) {
+	h.bound = b
+}
+
+// ServeHTTP 实现 http.Handler，把请求交给内部路由表。
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.mux.ServeHTTP(w, r)
+}
+
 // NewHandler 创建媒体路由处理器，注册（带 /api 前缀）：
 //   - GET /api/media/stream?path=R  流式播放 layout 中的音频/视频文件（存储根与只读库均可），
 //     支持 Range 断点续传（实现在 stream.go）；路径穿越 → 400；
@@ -29,8 +52,9 @@ import (
 // 鉴权由装配方在 mux 外套 auth.RequireAuth（任务 12 统一组装），本包不做鉴权。
 // 注意：本包不可 import internal/files（files 的目录浏览引用本包类型，会成环），
 // 防穿越复用下沉后的唯一守门人 pathsafe.Resolve（由 roots.Layout.Resolve 调用）。
-func NewHandler(layout *roots.Layout, tagger *CachedTagger) http.Handler {
-	mux := http.NewServeMux()
+func NewHandler(layout *roots.Layout, tagger *CachedTagger) *Handler {
+	h := &Handler{mux: http.NewServeMux()}
+	mux := h.mux
 
 	// GET /api/media/stream：按 query path 流式播放单个文件
 	mux.HandleFunc("GET /api/media/stream", func(w http.ResponseWriter, r *http.Request) {
@@ -120,6 +144,15 @@ func NewHandler(layout *roots.Layout, tagger *CachedTagger) http.Handler {
 			return
 		}
 
+		// 已关联歌词优先：由歌词库读取（可能包含翻译），
+		// 未关联或关联文件缺失时继续走内置来源
+		if h.bound != nil {
+			if bound, ok := h.bound.AssociatedLyrics(abs, rel); ok {
+				httpx.WriteJSON(w, http.StatusOK, bound)
+				return
+			}
+		}
+
 		res := noLyrics()
 		if tagger != nil {
 			// 读取失败仅可能是主文件在校验后被删等罕见竞态，按不存在处理
@@ -171,5 +204,5 @@ func NewHandler(layout *roots.Layout, tagger *CachedTagger) http.Handler {
 		_, _ = w.Write(vtt)
 	})
 
-	return mux
+	return h
 }

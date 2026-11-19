@@ -27,14 +27,15 @@ var (
 type TagLookup func(absPath string) *media.MediaInfo
 
 // Entry 是目录浏览接口返回的单个条目，字段名与 JSON 形态由 API 契约锁定：
-// {"name","isDir","size","modTime","media","readOnly"}，modTime 经 time.Time 序列化为 RFC3339。
+// {"name","isDir","size","modTime","media","readOnly","mount"}，modTime 经 time.Time 序列化为 RFC3339。
 type Entry struct {
-	Name     string           `json:"name"`     // 条目名称（不含路径成分）
-	IsDir    bool             `json:"isDir"`    // 是否为目录
-	Size     int64            `json:"size"`     // 字节数（目录为文件系统原始值，前端不展示）
-	ModTime  time.Time        `json:"modTime"`  // 修改时间，JSON 序列化为 RFC3339
-	Media    *media.MediaInfo `json:"media"`    // 媒体标签；无标签信息时为 nil（JSON null）
-	ReadOnly bool             `json:"readOnly"` // 是否位于只读库（前端据此隐藏写操作）
+	Name     string           `json:"name"`           // 条目名称（不含路径成分）
+	IsDir    bool             `json:"isDir"`          // 是否为目录
+	Size     int64            `json:"size"`           // 字节数（目录为文件系统原始值，前端不展示）
+	ModTime  time.Time        `json:"modTime"`        // 修改时间，JSON 序列化为 RFC3339
+	Media    *media.MediaInfo `json:"media"`          // 媒体标签；无标签信息时为 nil（JSON null）
+	ReadOnly bool             `json:"readOnly"`       // 是否来自只读库（信息性标记：库内文件可修改，但不能上传）
+	Mount    bool             `json:"mount,omitempty"` // 是否为只读库的挂载根：挂载根不可改名/移动/删除
 }
 
 // List 列出布局 layout 下虚拟相对路径 rel 目录的内容，并返回该目录是否位于只读库内。
@@ -164,8 +165,9 @@ func readDir(abs, rel string, lookup TagLookup, readOnly, hideTrash bool, hideNa
 
 // mountEntry 构造只读库的虚拟顶层目录条目。
 // 物理根存在时取其修改时间用于展示；不存在（外接盘未挂载等）时保持零值，仍展示条目。
+// Mount=true 提示前端：该条目只是挂载入口，不能作为改名/移动/删除的对象。
 func mountEntry(lib roots.Library) Entry {
-	entry := Entry{Name: lib.Name, IsDir: true, ReadOnly: true}
+	entry := Entry{Name: lib.Name, IsDir: true, ReadOnly: true, Mount: true}
 	if info, err := os.Stat(lib.Path); err == nil {
 		entry.Size = info.Size()
 		entry.ModTime = info.ModTime()

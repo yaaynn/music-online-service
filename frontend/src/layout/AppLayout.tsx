@@ -3,10 +3,14 @@
 import { NavLink, Outlet } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { FavoritesProvider } from '../collection/FavoritesContext'
+import { PlaylistSidebar } from '../collection/PlaylistSidebar'
 import { PlayerProvider, usePlayer } from '../player/PlayerContext'
 import { PlayerBar } from '../player/PlayerBar'
 import { QueuePanel } from '../player/QueuePanel'
+import { EqualizerProvider } from '../player/EqualizerContext'
+import { EqualizerPanel } from '../player/EqualizerPanel'
 import { useDesktopBridge } from '../player/desktop'
+import { useMediaSession } from '../player/mediaSession'
 
 // 侧栏入参：用户与登出动作由 AppLayout 传入，避免侧栏直接依赖认证上下文
 interface SidebarProps {
@@ -21,6 +25,8 @@ function Sidebar({ user, logout }: SidebarProps) {
   return (
     <aside className="sidebar">
       <div className="sidebar-brand">家庭云音乐</div>
+      {/* 歌单快捷列表：位于「音乐库」菜单项上方，曲目行/专辑卡片可直接拖入加入 */}
+      <PlaylistSidebar />
       <nav className="sidebar-nav">
         {/* NavLink 自动为当前路径对应的导航项附加 active 类 */}
         {/* 音乐库入口放在文件之前，作为浏览音乐的主入口 */}
@@ -30,6 +36,8 @@ function Sidebar({ user, logout }: SidebarProps) {
         <NavLink to="/favorites" className="sidebar-link">收藏</NavLink>
         <NavLink to="/files" className="sidebar-link">文件</NavLink>
         <NavLink to="/trash" className="sidebar-link">回收站</NavLink>
+        {/* 标签修复工具入口：修复老 CD 拷贝文件的乱码标签 */}
+        <NavLink to="/tools/tagfix" className="sidebar-link">标签修复</NavLink>
         {/* 全屏播放页入口：有当前曲目时在链接内追加曲名指示 */}
         <NavLink to="/playing" className="sidebar-link">
           正在播放
@@ -56,6 +64,13 @@ function DesktopBridge() {
   return null
 }
 
+// 系统媒体会话占位组件：只调用媒体会话 hook，不渲染任何内容；
+// 让系统媒体键（播放/暂停/上一曲/下一曲/停止）作用于同一播放器实例
+function MediaSessionBridge() {
+  useMediaSession()
+  return null
+}
+
 export function AppLayout() {
   const { user, logout } = useAuth()
   return (
@@ -63,20 +78,27 @@ export function AppLayout() {
     <PlayerProvider>
       {/* 收藏 Provider：加载三类收藏并向页面、播放条提供收藏状态 */}
       <FavoritesProvider>
-        <div className="app-layout">
-          {/* 侧栏放在 Provider 内部：其内部的 usePlayer 才能读到当前曲目 */}
-          <Sidebar user={user} logout={logout} />
-          <main className="app-main">
-            {/* 子路由内容区（音乐库/歌单/收藏/文件/回收站/全屏播放页） */}
-            <Outlet />
-          </main>
-          {/* 底部播放条：无播放内容时内部自行不渲染 */}
-          <PlayerBar />
-          {/* 桌面桥接：仅 Electron 壳内向主进程推送曲目/歌词，Web 端无任何行为 */}
-          <DesktopBridge />
-          {/* 当前播放抽屉：全应用唯一实例，由底栏与全屏播放页的按钮共同控制 */}
-          <QueuePanel />
-        </div>
+        {/* 均衡器 Provider：在播放器内部挂接 Web Audio 图，向底栏与面板提供设置 */}
+        <EqualizerProvider>
+          <div className="app-layout">
+            {/* 侧栏放在 Provider 内部：其内部的 usePlayer 才能读到当前曲目 */}
+            <Sidebar user={user} logout={logout} />
+            <main className="app-main">
+              {/* 子路由内容区（音乐库/歌单/收藏/文件/回收站/全屏播放页） */}
+              <Outlet />
+            </main>
+            {/* 底部播放条：无播放内容时内部自行不渲染 */}
+            <PlayerBar />
+            {/* 桌面桥接：仅 Electron 壳内向主进程推送曲目/歌词，Web 端无任何行为 */}
+            <DesktopBridge />
+            {/* 媒体会话桥接：响应系统媒体键并同步曲目信息到系统媒体面板 */}
+            <MediaSessionBridge />
+            {/* 当前播放抽屉：全应用唯一实例，由底栏与全屏播放页的按钮共同控制 */}
+            <QueuePanel />
+            {/* 均衡器面板：全应用唯一实例，由底栏按钮打开 */}
+            <EqualizerPanel />
+          </div>
+        </EqualizerProvider>
       </FavoritesProvider>
     </PlayerProvider>
   )

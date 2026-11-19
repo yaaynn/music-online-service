@@ -115,6 +115,13 @@ input {
 }
 
 .sidebar {
+  /* 固定在视口内：右侧内容滚动时左侧菜单不跟随滚出（sticky 相对视口定位） */
+  position: sticky;
+  top: 0;
+  align-self: flex-start;
+  height: 100vh;
+  /* 导航项过多时只在侧栏内部滚动，不改变整页滚动位置 */
+  overflow-y: auto;
   width: var(--sidebar-width);
   flex-shrink: 0;
   display: flex;
@@ -356,6 +363,128 @@ a.entry-name:hover {
   border-radius: 8px;
 }
 
+/* ===== 文件树 ===== */
+/* 树容器：与平铺列表一致的卡片外观；条目行之间不画分隔线，由缩进体现层级 */
+.file-tree {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  padding: 6px 0;
+  overflow-x: auto;
+}
+
+/* 单行条目：缩进由内联 paddingLeft 提供（按层级递增），操作列靠右 */
+.tree-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding-right: 12px;
+  /* 整行可点击（目录进入、文件播放），与内部名称的行为一致 */
+  cursor: pointer;
+}
+
+.tree-row:hover {
+  background: #f7f9fc;
+}
+
+/* 当前 URL 所在目录：整行高亮，便于在展开树中定位 */
+.tree-node-current > .tree-row {
+  background: #eef4ff;
+}
+
+/* 展开/收起箭头：仅目录行有，文件行用等宽占位保持各列对齐 */
+.tree-caret {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--color-text-muted);
+  line-height: 20px;
+  text-align: center;
+}
+
+.tree-caret-empty {
+  display: inline-block;
+}
+
+/* 复选框：挂载根用等宽空位占位（不可勾选） */
+.tree-check {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+
+.tree-check-empty {
+  display: inline-block;
+}
+
+/* 名称列：目录为路由链接，文件为按钮（点击即播放），两者视觉一致 */
+.tree-name {
+  flex: none;
+  color: var(--color-text);
+  text-decoration: none;
+}
+
+a.tree-name:hover {
+  color: var(--color-primary);
+}
+
+.tree-name-file {
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.tree-name-file:hover {
+  color: var(--color-primary);
+  text-decoration: underline;
+}
+
+/* 标签列占据剩余宽度，超长时省略号截断；大小与操作列保持原样 */
+.tree-row .entry-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree-row .entry-size {
+  flex: none;
+  width: 80px;
+}
+
+.tree-row .entry-actions {
+  flex: none;
+}
+
+/* 树内加载/空目录/错误提示：缩进由内联 paddingLeft 提供，与所在层级对齐 */
+.tree-loading,
+.tree-empty {
+  margin: 0;
+  padding: 10px 12px;
+  color: var(--color-text-muted);
+}
+
+.tree-empty {
+  padding-bottom: 12px;
+}
+
+.tree-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  color: var(--color-danger);
+}
+
 /* 列表错误与加载提示 */
 .files-error {
   color: var(--color-danger);
@@ -462,6 +591,11 @@ a.entry-name:hover {
 .player-btn:hover,
 .player-mode:hover {
   opacity: 0.7;
+}
+
+/* 均衡器入口的 SVG 图标：块级显示，与其余按钮的图标基线对齐 */
+.player-eq-icon {
+  display: block;
 }
 
 /* 进度行：进度条占满剩余宽度，时间显示固定不换行 */
@@ -757,6 +891,260 @@ a.entry-name:hover {
   padding: 24px 8px;
   color: var(--playing-text-muted);
   text-align: center;
+}
+
+/* ===== 歌词工具栏与双语展示 ===== */
+/* 面板占满歌词区高度，滚动交给内部的 lyrics-scroll/lyrics-static */
+.lyrics-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+/* 工具栏：左侧展示方式切换，右侧搜索入口 */
+.lyrics-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+/* 展示方式切换：三段按钮拼成一个分段控件 */
+.lyrics-modes {
+  display: inline-flex;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.lyrics-mode {
+  padding: 3px 10px;
+  border: none;
+  background: transparent;
+  color: var(--playing-text-muted);
+  font-size: 12px;
+}
+
+.lyrics-mode + .lyrics-mode {
+  border-left: 1px solid rgba(255, 255, 255, 0.15);
+}
+
+.lyrics-mode-active {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+
+.lyrics-search-open {
+  padding: 3px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--playing-text-muted);
+  font-size: 12px;
+}
+
+.lyrics-search-open:hover {
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.4);
+}
+
+/* 面板内的滚动区域撑满剩余高度（覆盖此前的固定上限） */
+.lyrics-panel .lyrics-scroll,
+.lyrics-panel .lyrics-static {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+}
+
+/* 翻译行：弱化显示，位于原文下方 */
+.lyrics-translation {
+  display: block;
+  margin-top: 2px;
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.lyrics-line-active .lyrics-translation {
+  color: rgba(255, 255, 255, 0.78);
+}
+
+/* ===== 歌词搜索弹窗 ===== */
+.lyrics-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.lyrics-dialog {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  z-index: 71;
+  transform: translate(-50%, -50%);
+  width: min(680px, calc(100vw - 32px));
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+  padding: 16px;
+  background: var(--color-surface);
+  border-radius: 10px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25);
+}
+
+.lyrics-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.lyrics-dialog-title {
+  margin: 0;
+  font-size: 16px;
+}
+
+.lyrics-dialog-close {
+  padding: 0 6px;
+  border: none;
+  background: none;
+  color: var(--color-text-muted);
+  font-size: 20px;
+  line-height: 1;
+}
+
+.lyrics-dialog-close:hover {
+  color: var(--color-text);
+}
+
+/* 搜索行：输入框占满，在线勾选与按钮固定在右侧 */
+.lyrics-dialog-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.lyrics-dialog-input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  outline: none;
+}
+
+.lyrics-dialog-input:focus {
+  border-color: var(--color-primary);
+}
+
+.lyrics-dialog-online {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  color: var(--color-text-muted);
+}
+
+.lyrics-dialog-submit {
+  padding: 7px 14px;
+  white-space: nowrap;
+}
+
+.lyrics-dialog-warning {
+  margin: 8px 0 0;
+  color: #b07b1e;
+  font-size: 12px;
+}
+
+/* 结果列表：可滚动，避免弹窗超出视口 */
+.lyrics-dialog-results {
+  margin-top: 12px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lyrics-dialog-hint {
+  margin: 8px 0;
+  color: var(--color-text-muted);
+  text-align: center;
+}
+
+.lyrics-result {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+
+.lyrics-result-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.lyrics-result-title {
+  margin: 0 0 2px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lyrics-result-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.lyrics-result-kind {
+  color: var(--color-primary);
+}
+
+.lyrics-result-preview {
+  margin: 6px 0 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lyrics-result-use {
+  padding: 6px 12px;
+  border: 1px solid var(--color-primary);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-primary);
+  white-space: nowrap;
+}
+
+.lyrics-result-use:hover:enabled {
+  background: var(--color-primary);
+  color: #fff;
+}
+
+.lyrics-dialog-unbind {
+  align-self: flex-start;
+  margin-top: 12px;
+  padding: 5px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text-muted);
+}
+
+.lyrics-dialog-unbind:hover:enabled {
+  border-color: var(--color-danger);
+  color: var(--color-danger);
 }
 
 /* ===== 播放列表抽屉（覆盖全应用，置于最上层） ===== */
@@ -2093,3 +2481,1039 @@ a.entry-name:hover {
   flex-shrink: 0;
   padding: 7px 16px;
 }
+
+/* ===== 标签修复工具页 ===== */
+/* 纵向卡片流：扫描面板 → 汇总 → 写入配置 → 筛选 → 文件列表 → 执行 */
+.tagfix-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.tagfix-title {
+  margin: 0;
+  font-size: 22px;
+}
+
+.tagfix-desc {
+  margin: 0;
+  color: var(--color-text-muted);
+  line-height: 1.6;
+}
+
+/* 扫描/写入配置面板 */
+.tagfix-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+
+/* 一行的标签 + 输入 + 操作按钮 */
+.tagfix-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.tagfix-label {
+  width: 70px;
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+}
+
+.tagfix-input {
+  padding: 7px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  outline: none;
+  font: inherit;
+  color: inherit;
+  background: var(--color-surface);
+}
+
+.tagfix-input:focus {
+  border-color: var(--color-primary);
+}
+
+/* 目录输入占满剩余宽度，保证长路径可读 */
+.tagfix-dir {
+  flex: 1;
+  min-width: 240px;
+}
+
+.tagfix-radio {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 扫描汇总徽标 */
+.tagfix-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tagfix-summary-item {
+  padding: 6px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+}
+
+.tagfix-summary-item b {
+  margin-left: 4px;
+  color: var(--color-text);
+}
+
+/* 汇总数字按分级着色：可修复为绿、待抉择为橙、损坏为红 */
+.tagfix-tone-auto b {
+  color: #2e7d32;
+}
+
+.tagfix-tone-review b {
+  color: #b26a00;
+}
+
+.tagfix-tone-broken b {
+  color: var(--color-danger);
+}
+
+.tagfix-scan-root {
+  margin: 0;
+  color: var(--color-text-muted);
+}
+
+.tagfix-readonly-hint {
+  margin-left: 10px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: #fff4e5;
+  color: #8a5a00;
+}
+
+/* 执行结果提示条 */
+.tagfix-applied {
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid #cfe6d0;
+  border-radius: 6px;
+  background: #edf7ee;
+  color: #2e7d32;
+}
+
+.tagfix-error {
+  margin: 0;
+  color: var(--color-danger);
+}
+
+/* 分类筛选标签页 */
+.tagfix-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tagfix-tab {
+  padding: 6px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+}
+
+.tagfix-tab:hover {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.tagfix-tab.active {
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+  color: #fff;
+}
+
+/* 文件卡片列表 */
+.tagfix-files {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tagfix-file {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+
+.tagfix-file-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tagfix-file-path {
+  flex: 1;
+  min-width: 200px;
+  font-weight: 500;
+  word-break: break-all;
+}
+
+.tagfix-file-tag {
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: #f0f2f5;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+/* 写入结果徽标 */
+.tagfix-result {
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+.tagfix-result-fixed {
+  background: #edf7ee;
+  color: #2e7d32;
+}
+
+.tagfix-result-unchanged {
+  background: #f0f2f5;
+  color: var(--color-text-muted);
+}
+
+.tagfix-result-failed {
+  background: #fdecec;
+  color: var(--color-danger);
+}
+
+/* 单字段区域 */
+.tagfix-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--color-border);
+}
+
+.tagfix-field-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tagfix-field-name {
+  font-weight: 500;
+}
+
+/* 分级徽标 */
+.tagfix-kind {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+.tagfix-kind-auto {
+  background: #edf7ee;
+  color: #2e7d32;
+}
+
+.tagfix-kind-review {
+  background: #fff4e5;
+  color: #8a5a00;
+}
+
+.tagfix-kind-broken {
+  background: #fdecec;
+  color: var(--color-danger);
+}
+
+.tagfix-raw {
+  color: var(--color-text-muted);
+  word-break: break-all;
+}
+
+.tagfix-field-fixed {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tagfix-arrow {
+  color: var(--color-text-muted);
+}
+
+/* 候选按钮组 */
+.tagfix-candidates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tagfix-candidate {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 6px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  text-align: left;
+}
+
+.tagfix-candidate:hover {
+  border-color: var(--color-primary);
+}
+
+.tagfix-candidate.active {
+  border-color: var(--color-primary);
+  background: #eef3ff;
+}
+
+.tagfix-candidate-text {
+  font-weight: 500;
+}
+
+.tagfix-candidate-meta {
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+/* 抉择输入行：输入框占满，右侧状态提示不换行 */
+.tagfix-decision {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tagfix-decision .tagfix-input {
+  flex: 1;
+}
+
+.tagfix-decided {
+  color: var(--color-primary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.tagfix-reason {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.tagfix-empty {
+  margin: 0;
+  padding: 20px;
+  text-align: center;
+  color: var(--color-text-muted);
+  background: var(--color-surface);
+  border: 1px dashed var(--color-border);
+  border-radius: 8px;
+}
+
+/* 底部执行区：统计在左，按钮在右 */
+.tagfix-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding-bottom: 24px;
+}
+
+.tagfix-pending {
+  color: var(--color-text-muted);
+}
+
+/* 覆盖 .btn-primary 默认的纵向内边距，与工具栏按钮高度一致 */
+.tagfix-apply {
+  padding: 8px 18px;
+}
+
+/* ===== 侧栏歌单列表（支持拖拽加入） ===== */
+/* 区块：位于「音乐库」菜单项上方，与下方导航之间用细分隔线区隔 */
+.sidebar-playlists {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 8px 10px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+/* 标题行：「我的歌单」与「全部」入口两端对齐 */
+.sidebar-playlists-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 4px;
+}
+
+.sidebar-playlists-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: #e6e8ee;
+}
+
+/* 全部入口：弱化色，hover 提亮 */
+.sidebar-playlists-more {
+  color: #8b93a5;
+  font-size: 12px;
+  text-decoration: none;
+}
+
+.sidebar-playlists-more:hover {
+  color: #fff;
+}
+
+/* 提示文案：成功用主色、失败用危险色；侧栏宽度有限，允许换行 */
+.sidebar-playlists-error,
+.sidebar-playlists-notice,
+.sidebar-playlists-empty {
+  margin: 0 4px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.sidebar-playlists-error {
+  color: #ff8a8a;
+}
+
+.sidebar-playlists-notice {
+  color: #8fb4ff;
+}
+
+.sidebar-playlists-empty {
+  color: #8b93a5;
+}
+
+.sidebar-playlists-empty a {
+  color: #c9cdd8;
+}
+
+/* 列表：限制高度并内部滚动，歌单很多时不挤压下方菜单 */
+.sidebar-playlist-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 26vh;
+  overflow-y: auto;
+}
+
+/* 歌单条目：既是跳转入口，也是拖拽放置目标 */
+.sidebar-playlist-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: #c9cdd8;
+  text-decoration: none;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.sidebar-playlist-item:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+
+/* 拖拽悬停：主色描边 + 淡主色底，明确「可放下」 */
+.sidebar-playlist-item.drag-over {
+  border-color: var(--color-primary);
+  background: rgba(61, 111, 224, 0.18);
+}
+
+/* 提交中：降低不透明度提示正在加入 */
+.sidebar-playlist-item.submitting {
+  opacity: 0.6;
+}
+
+/* 歌单名：超长省略；曲目数固定不收缩 */
+.sidebar-playlist-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+}
+
+.sidebar-playlist-count {
+  flex-shrink: 0;
+  color: #8b93a5;
+  font-size: 11px;
+}
+
+/* 拖拽源：可拖动的曲目行与专辑卡片显示抓取光标，拖动期间半透明 */
+.library-track-main[draggable='true'],
+.library-card[draggable='true'] {
+  cursor: grab;
+}
+
+.library-track-main.dragging,
+.library-card.dragging {
+  opacity: 0.5;
+}
+
+/* ===== 去重面板（查找重复文件） ===== */
+/* 面板本体：纵向三段（标题 / 工具栏 / 可滚动的分组列表），限制在视口内 */
+.dedupe-dialog {
+  width: min(1120px, 96vw);
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  padding: 18px 20px;
+  background: var(--color-surface);
+  border-radius: 10px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.3);
+}
+
+/* 扫描前的表单区：范围 + 最小大小 + 开始按钮并排 */
+.dedupe-scan-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dedupe-scan-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+/* 下拉框与筛选输入：统一边框与圆角，避免浏览器默认样式与弹窗不一致 */
+.dedupe-dialog select {
+  padding: 6px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  font: inherit;
+  color: inherit;
+}
+
+.dedupe-keyword {
+  width: 200px;
+  padding: 6px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  font: inherit;
+}
+
+.dedupe-keyword:focus,
+.dedupe-dialog select:focus {
+  border-color: var(--color-primary);
+  outline: none;
+}
+
+/* 扫描中的进度区：标题、明细与取消按钮 */
+.dedupe-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 12px 0;
+}
+
+.dedupe-progress-title {
+  margin: 0;
+  font-weight: 600;
+}
+
+.dedupe-progress-detail {
+  margin: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-muted);
+}
+
+/* 扫描汇总条：组数、多余文件数、可释放空间与耗时 */
+.dedupe-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  flex-shrink: 0;
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #f6f7fa;
+  font-size: 13px;
+}
+
+.dedupe-muted {
+  color: var(--color-text-muted);
+}
+
+/* 扫描范围回显：范围标签 + 口径提示，避免把范围计数误认为音乐库总数 */
+.dedupe-range {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 10px;
+  font-size: 12px;
+}
+
+/* 筛选/批量操作工具条 */
+.dedupe-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  margin-bottom: 10px;
+}
+
+.dedupe-inline-check {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  color: var(--color-text-muted);
+}
+
+/* 小尺寸按钮：组内与工具条上的辅助操作 */
+.dedupe-mini-btn {
+  padding: 3px 9px;
+  border: 1px solid var(--color-border);
+  border-radius: 5px;
+  background: var(--color-surface);
+  font-size: 12px;
+}
+
+.dedupe-mini-btn:hover {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+/* 分组列表：占据剩余高度并独立滚动，避免撑破弹窗 */
+.dedupe-groups {
+  flex: 1 1 auto;
+  min-height: 120px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+/* 单个重复组：边框包裹的卡片 */
+.dedupe-group {
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.dedupe-group-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  background: #f7f8fa;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.dedupe-group-title {
+  font-size: 13px;
+  color: var(--color-text-muted);
+}
+
+.dedupe-group-actions {
+  display: flex;
+  gap: 6px;
+}
+
+/* 文件行：保留单选 / 移动勾选 / 名称目录 / 标签 / 大小 / 时长 / 时间 / 标记 / 操作 */
+.dedupe-file-row {
+  display: grid;
+  grid-template-columns: 20px 20px minmax(0, 1.5fr) minmax(0, 1fr) 68px 48px 140px 40px 108px;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-top: 1px solid #f0f1f4;
+  font-size: 12.5px;
+}
+
+.dedupe-file-row:first-child {
+  border-top: none;
+}
+
+/* 当前保留项：淡主色底 + 左侧强调条，便于一眼定位 */
+.dedupe-file-keep {
+  background: rgba(61, 111, 224, 0.06);
+  box-shadow: inset 3px 0 0 var(--color-primary);
+}
+
+.dedupe-radio,
+.dedupe-check {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dedupe-file-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.dedupe-file-name,
+.dedupe-file-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dedupe-file-dir {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-muted);
+  font-size: 11px;
+}
+
+.dedupe-file-label {
+  color: var(--color-text-muted);
+}
+
+.dedupe-file-size,
+.dedupe-file-duration,
+.dedupe-file-time {
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+.dedupe-file-time {
+  font-size: 11.5px;
+}
+
+/* 只读库标记：灰底小标签 */
+.dedupe-tag {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: #eceef2;
+  color: var(--color-text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.dedupe-file-actions {
+  display: flex;
+  gap: 4px;
+  justify-content: flex-end;
+}
+
+/* 执行区：固定在分组列表下方，不随列表滚动 */
+.dedupe-execute {
+  flex-shrink: 0;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--color-border);
+}
+
+.dedupe-backup-field {
+  max-width: 460px;
+}
+
+.dedupe-selection {
+  margin: 8px 0 0;
+  font-size: 13px;
+}
+
+/* 二次确认提示：浅黄底强调，避免误点直接移动 */
+.dedupe-confirm {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #fdf6e3;
+  font-size: 13px;
+}
+
+.dedupe-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+/* 移动完成后的结果面板 */
+.dedupe-result {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.dedupe-result-line {
+  margin: 4px 0;
+  font-size: 13px;
+  word-break: break-all;
+}
+
+/* 失败明细列表：限制高度，避免大量失败撑破弹窗 */
+.dedupe-fail-list {
+  max-height: 160px;
+  margin: 4px 0;
+  padding-left: 18px;
+  overflow-y: auto;
+  color: var(--color-danger);
+  font-size: 12.5px;
+}
+
+/* 扫描阶段被跳过的文件：默认折叠，展开后单独滚动 */
+.dedupe-scan-errors {
+  flex-shrink: 0;
+  margin-top: 8px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.dedupe-scan-errors ul {
+  max-height: 120px;
+  margin: 4px 0 0;
+  padding-left: 18px;
+  overflow-y: auto;
+}
+
+/* ===== 均衡器面板 ===== */
+/* 遮罩：覆盖视口，点击空白处关闭 */
+.eq-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 65;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.5);
+}
+
+/* 面板：限宽限高，内容多时内部滚动 */
+.eq-panel {
+  width: min(720px, calc(100vw - 48px));
+  max-height: calc(100vh - 96px);
+  overflow-y: auto;
+  padding: 18px 22px 16px;
+  background: var(--color-surface);
+  border-radius: 12px;
+}
+
+.eq-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.eq-title {
+  margin: 0;
+  font-size: 16px;
+}
+
+/* 右上角关闭按钮：与各弹窗的关闭按钮风格保持一致 */
+.eq-close {
+  padding: 0 6px;
+  border: none;
+  background: none;
+  color: var(--color-text-muted);
+  font-size: 20px;
+  line-height: 1;
+}
+
+.eq-close:hover {
+  color: var(--color-text);
+}
+
+/* 顶部控制行：启用开关 + 预设选择 */
+.eq-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 18px;
+  margin: 14px 0 6px;
+}
+
+.eq-switch,
+.eq-preset,
+.eq-preamp {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.eq-preset select {
+  padding: 4px 6px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+}
+
+/* 频段区：10 段等分，竖向滑块 */
+.eq-bands {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 4px;
+  margin: 10px 0 4px;
+}
+
+.eq-band {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 竖向滑块：Chromium 支持 writing-mode + direction 的组合 */
+.eq-band input[type="range"] {
+  width: 22px;
+  height: 140px;
+  writing-mode: vertical-lr;
+  direction: rtl;
+  accent-color: var(--color-primary);
+}
+
+.eq-band-value {
+  color: var(--color-text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.eq-band-label {
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+/* 底部：预增益与说明/重置 */
+.eq-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-border);
+}
+
+/* 竖向滑块与右侧刻度并排 */
+.eq-band-slider {
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+/* 刻度列：高度与滑块一致，按钮按百分比定位 */
+.eq-band-scale {
+  position: relative;
+  width: 34px;
+  height: 140px;
+}
+
+/* 可点击刻度：小横线 + 数值 */
+.eq-tick {
+  position: absolute;
+  left: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--color-text-muted);
+  font-size: 10px;
+  line-height: 1;
+  white-space: nowrap;
+  transform: translateY(-50%);
+}
+
+.eq-tick-mark {
+  display: block;
+  width: 7px;
+  height: 1px;
+  background: var(--color-border);
+}
+
+.eq-tick:hover:enabled {
+  color: var(--color-primary);
+}
+
+.eq-tick:hover:enabled .eq-tick-mark {
+  background: var(--color-primary);
+}
+
+.eq-tick:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 预增益：滑块与刻度上下排列 */
+.eq-preamp-slider {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.eq-preamp-scale {
+  position: relative;
+  width: 220px;
+  height: 16px;
+}
+
+/* 横向刻度：水平按百分比定位，刻度线在上、数值在下 */
+.eq-tick-horizontal {
+  top: 0;
+  flex-direction: column;
+  gap: 2px;
+  transform: translateX(-50%);
+}
+
+.eq-preamp input[type="range"] {
+  width: 220px;
+  accent-color: var(--color-primary);
+}
+
+.eq-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.eq-reset {
+  padding: 5px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+}
+
+.eq-reset:hover {
+  background: #f4f6f9;
+}
+
+.eq-hint {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+

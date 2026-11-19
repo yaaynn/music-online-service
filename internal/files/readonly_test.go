@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"music-online-service/internal/roots"
@@ -58,8 +57,11 @@ func TestListWithReadOnlyMount(t *testing.T) {
 	if entries[0].Name != "local" || entries[0].ReadOnly {
 		t.Errorf("存储根条目 local 应为可写目录，实际: %+v", entries[0])
 	}
-	if entries[1].Name != "音乐库" || !entries[1].IsDir || !entries[1].ReadOnly {
-		t.Errorf("只读库应作为顶层目录挂载并标记只读，实际: %+v", entries[1])
+	if entries[1].Name != "音乐库" || !entries[1].IsDir || !entries[1].ReadOnly || !entries[1].Mount {
+		t.Errorf("只读库应作为顶层目录挂载并标记只读与挂载根，实际: %+v", entries[1])
+	}
+	if entries[0].Mount {
+		t.Errorf("存储根内的普通目录不应标记为挂载根，实际: %+v", entries[0])
 	}
 	if entries[2].Name != "a.mp3" || entries[2].ReadOnly {
 		t.Errorf("存储根文件 a.mp3 应标记为可写，实际: %+v", entries[2])
@@ -148,8 +150,8 @@ func TestHandlerReadOnlyBrowse(t *testing.T) {
 			break
 		}
 	}
-	if mount == nil || !mount.IsDir || !mount.ReadOnly {
-		t.Fatalf("根列表应含只读库挂载目录，实际: %+v", root.Entries)
+	if mount == nil || !mount.IsDir || !mount.ReadOnly || !mount.Mount {
+		t.Fatalf("根列表应含只读库挂载目录（readOnly+mount），实际: %+v", root.Entries)
 	}
 
 	// 库内列表：readOnly 必须为 true
@@ -173,42 +175,96 @@ func TestHandlerReadOnlyBrowse(t *testing.T) {
 	}
 }
 
-// TestHandlerReadOnlyRejectsMutations 验证所有写端点对只读库统一返回 403
-// 「只读库不允许修改」，且不产生任何文件系统改动。
-func TestHandlerReadOnlyRejectsMutations(t *testing.T) {
+// TestHandlerReadOnlyAllowsMutations 验证只读库内允许全部修改操作：
+// 只读库仅限制上传，库内的新建/重命名/移动/删除与其他目录一致。
+func TestHandlerReadOnlyAllowsMutations(t *testing.T) {
 	storage, lib, layout := readOnlyFixture(t)
-	mutator := NewMutator(storage)
-	uploads := NewUploadManager(storage, t.TempDir())
-	h := NewHandler(layout, nilLookup, mutator, uploads)
+	// 变更器必须注入布局，才能把「音乐库/...」解析到库的物理根
+	mutator := NewMutatorWithLayout(layout)
+	h := NewHandler(layout, nilLookup, mutator, nil)
 
+	// 库内新建目录
 	rec := postJSON(h, "/api/files/mkdir", `{"path":"音乐库/new"}`)
-	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "只读库不允许修改") {
-		t.Errorf("mkdir 只读库应 403，实际 %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mkdir 只读库应 200，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+	if info, err := os.Stat(filepath.Join(lib, "new")); err != nil || !info.IsDir() {
+		t.Fatalf("库内应出现新建目录: %v", err)
 	}
 
+	// 库内重命名
 	rec = postJSON(h, "/api/files/rename", `{"path":"音乐库/album/1.mp3","newName":"2.mp3"}`)
-	if rec.Code != http.StatusForbidden {
-		t.Errorf("rename 只读库文件应 403，实际 %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("rename 只读库文件应 200，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(lib, "album", "2.mp3")); err != nil {
+		t.Fatalf("重命名后库内应出现新文件: %v", err)
 	}
 
-	// 目标目录在只读库：整单 403
-	rec = postJSON(h, "/api/files/move", `{"paths":["local"],"destDir":"音乐库"}`)
-	if rec.Code != http.StatusForbidden {
-		t.Errorf("move 到只读库应 403，实际 %d: %s", rec.Code, rec.Body.String())
+	// 从库内移动到存储根目录：跨目录（可能跨盘）移动应成功
+	if err := os.Mkdir(filepath.Join(storage, "dest"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rec = postJSON(h, "/api/files/move", `{"paths":["音乐库/album/2.mp3"],"destDir":"dest"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("move 只读库文件应 200，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+	var moved []MoveResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &moved); err != nil || len(moved) != 1 || !moved[0].Ok {
+		t.Fatalf("库内文件应成功移出: %v body: %s", err, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(storage, "dest", "2.mp3")); err != nil {
+		t.Fatalf("移动后存储根目标应存在: %v", err)
 	}
 
-	// 源在只读库：整单 403
-	rec = postJSON(h, "/api/files/move", `{"paths":["音乐库/album/1.mp3"],"destDir":"local"}`)
-	if rec.Code != http.StatusForbidden {
-		t.Errorf("move 只读库源应 403，实际 %d: %s", rec.Code, rec.Body.String())
+	// 从库内移入回收站（软删除）
+	if err := os.WriteFile(filepath.Join(lib, "album", "3.mp3"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec = postJSON(h, "/api/files/trash", `{"paths":["音乐库/album/3.mp3"]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("trash 只读库文件应 200，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(storage, ".trash", "音乐库", "album", "3.mp3")); err != nil {
+		t.Fatalf("库内文件应移入回收站: %v", err)
+	}
+}
+
+// TestHandlerMountRootProtected 验证只读库的挂载根不可重命名/移动/删除：
+// 挂载根是虚拟顶层目录的入口，操作它等于把整库从虚拟路径空间摘除。
+func TestHandlerMountRootProtected(t *testing.T) {
+	_, lib, layout := readOnlyFixture(t)
+	h := NewHandler(layout, nilLookup, NewMutatorWithLayout(layout), nil)
+
+	rec := postJSON(h, "/api/files/rename", `{"path":"音乐库","newName":"改名"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("重命名挂载根应 400，实际 %d: %s", rec.Code, rec.Body.String())
 	}
 
-	rec = postJSON(h, "/api/files/trash", `{"paths":["音乐库/album/1.mp3"]}`)
-	if rec.Code != http.StatusForbidden {
-		t.Errorf("trash 只读库文件应 403，实际 %d: %s", rec.Code, rec.Body.String())
+	rec = postJSON(h, "/api/files/move", `{"paths":["音乐库"],"destDir":"local"}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("移动挂载根应 400，实际 %d: %s", rec.Code, rec.Body.String())
 	}
 
-	rec = postJSON(h, "/api/upload/init", `{"path":"音乐库","filename":"x.mp3","totalChunks":1}`)
+	rec = postJSON(h, "/api/files/trash", `{"paths":["音乐库"]}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("移入回收站挂载根应 400，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 三次操作均未触碰库的物理根
+	if _, err := os.Stat(filepath.Join(lib, "album", "1.mp3")); err != nil {
+		t.Errorf("挂载根应保持不变: %v", err)
+	}
+}
+
+// TestHandlerUploadsRejectReadOnly 验证上传仍被只读库拒绝：
+// init 与 complete 覆盖路径两条入口都必须 403。
+func TestHandlerUploadsRejectReadOnly(t *testing.T) {
+	storage, lib, layout := readOnlyFixture(t)
+	uploads := NewUploadManager(storage, t.TempDir())
+	h := NewHandler(layout, nilLookup, NewMutatorWithLayout(layout), uploads)
+
+	rec := postJSON(h, "/api/upload/init", `{"path":"音乐库","filename":"x.mp3","totalChunks":1}`)
 	if rec.Code != http.StatusForbidden {
 		t.Errorf("upload init 到只读库应 403，实际 %d: %s", rec.Code, rec.Body.String())
 	}
@@ -229,15 +285,9 @@ func TestHandlerReadOnlyRejectsMutations(t *testing.T) {
 		t.Errorf("upload complete 覆盖到只读库应 403，实际 %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// 断言只读库内容未被改动
-	if _, err := os.Stat(filepath.Join(lib, "new")); !os.IsNotExist(err) {
-		t.Errorf("只读库不应出现新建目录，stat err: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(lib, "album", "1.mp3")); err != nil {
-		t.Errorf("只读库原文件应保持不变: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(lib, "album", "2.mp3")); !os.IsNotExist(err) {
-		t.Errorf("rename 不应在只读库产生新文件，stat err: %v", err)
+	// 上传未在库内留下任何文件
+	if _, err := os.Stat(filepath.Join(lib, "ok.mp3")); !os.IsNotExist(err) {
+		t.Errorf("只读库不应出现上传文件，stat err: %v", err)
 	}
 }
 

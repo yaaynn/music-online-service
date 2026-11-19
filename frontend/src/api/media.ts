@@ -48,11 +48,13 @@ export interface LyricLine {
   text: string
 }
 
-// 歌词查询结果：synced 表示行带时间轴；source 标明歌词来源（lrc 文件/音频内嵌/无）
+// 歌词查询结果：synced 表示行带时间轴；source 标明歌词来源
+// （同名 lrc / 音频内嵌 / 已关联歌词 / 无）；translation 仅关联歌词可能提供
 export interface LyricsResult {
   synced: boolean
-  source: 'lrc' | 'embedded' | 'none'
+  source: 'lrc' | 'embedded' | 'bound' | 'none'
   lines: LyricLine[]
+  translation?: LyricLine[]
 }
 
 // 查询指定曲目的歌词：后端保证 lines 已按 time 升序，无歌词时仍返回 200

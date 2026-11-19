@@ -9,6 +9,8 @@ import { downloadUrl } from '../api/files'
 import { ensureAuthorized } from '../api/client'
 import { probeMissingFile, probeSubtitle, streamUrl, subtitleUrl } from '../api/media'
 import type { Track } from './PlayerContext'
+// 视频均衡器：启用时给当前 <video> 挂独立音频链，关闭模态时释放
+import { useElementEqualizer } from './EqualizerContext'
 
 interface VideoModalProps {
   track: Track      // 要播放的视频曲目
@@ -27,6 +29,10 @@ export function VideoModal({ track, onClose }: VideoModalProps) {
   const mountedRef = useRef(true)
   // 是否已有探测在飞：同一轮失败可能连续触发 error，只探测一次
   const probingRef = useRef(false)
+  // 视频元素本身：回调 ref 存入 state，均衡器链需要真实元素（ref 对象变化不触发渲染）
+  const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null)
+  // 均衡器：启用时建链、关闭时旁路、模态关闭时释放
+  useElementEqualizer(videoEl)
 
   // 挂载状态标记：卸载时置 false，供异步探测判断结果是否还可落地
   useEffect(() => {
@@ -90,6 +96,7 @@ export function VideoModal({ track, onClose }: VideoModalProps) {
           /* 播放分支：Cookie 鉴权由浏览器对同源请求自动携带，标签 src 无需附加令牌；
              有外挂字幕时挂 <track>，default 默认开启，用户可在原生控件关闭 */
           <video
+            ref={setVideoEl}
             className="video-modal-player"
             controls
             autoPlay

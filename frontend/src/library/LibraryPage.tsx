@@ -8,8 +8,10 @@ import { Link } from 'react-router-dom'
 import { errorMessage } from '../api/client'
 import { fetchLibrary } from '../api/library'
 import type { LibraryAlbum, LibraryResult, LibraryTrack } from '../api/library'
+import type { PlaylistItemInput } from '../api/collection'
 import { CoverArt } from '../components/CoverArt'
 import { AddToPlaylistButton } from '../collection/AddToPlaylist'
+import { writeDragTracks } from '../collection/dragTracks'
 import { FavoriteAlbumButton, FavoriteArtistButton, FavoriteTrackButton } from '../collection/FavoriteButtons'
 import { useFilesChanged } from '../files/events'
 import { usePlayer } from '../player/PlayerContext'
@@ -28,6 +30,17 @@ interface AlbumKey {
 
 // 封面组件已提取到 components/CoverArt，音乐库、收藏页与歌单页共用同一实现
 
+// 把音乐库曲目转成歌单条目快照：拖拽加入歌单时复用标签字段
+function libraryTrackToItem(track: LibraryTrack): PlaylistItemInput {
+  return {
+    path: track.path,
+    name: track.name,
+    title: track.media.title,
+    artist: track.media.artist,
+    album: track.media.album,
+  }
+}
+
 // 曲目列表：专辑详情、歌手详情与搜索结果共用；点击某一行以传入的整组曲目为队列、从该行下标起播。
 // 每行右侧提供收藏与「添加到歌单」动作，动作按钮与主播放按钮同级，避免按钮嵌套。
 // showMeta 为 true 时在曲名下追加「歌手 · 专辑」，供搜索结果说明命中原因。
@@ -44,10 +57,20 @@ function TrackList({
     <div className="library-track-list">
       {tracks.map((track, index) => (
         <div className="library-track" key={track.path}>
-          {/* 主按钮：整行点击播放，从当前行起播 */}
+          {/* 主按钮：整行点击播放，从当前行起播；同时作为拖拽源，可拖到顶部歌单卡片加入 */}
           <button
             type="button"
             className="library-track-main"
+            draggable
+            onDragStart={(e) => {
+              // 只写入标签快照，不传文件句柄等无法序列化的内容
+              writeDragTracks(e.dataTransfer, [libraryTrackToItem(track)])
+              // 拖动期间给源行加半透明样式，松手/取消时移除
+              e.currentTarget.classList.add('dragging')
+            }}
+            onDragEnd={(e) => {
+              e.currentTarget.classList.remove('dragging')
+            }}
             onClick={() => { onPlay(index) }}
           >
             {/* 序号从 1 开始 */}
@@ -378,6 +401,15 @@ export function LibraryPage() {
                       type="button"
                       className="library-card"
                       key={JSON.stringify([album.album, album.artist])}
+                      draggable
+                      onDragStart={(e) => {
+                        // 拖动专辑卡片：整张专辑的曲目一次性加入歌单（后端按 path 去重）
+                        writeDragTracks(e.dataTransfer, album.tracks.map(libraryTrackToItem))
+                        e.currentTarget.classList.add('dragging')
+                      }}
+                      onDragEnd={(e) => {
+                        e.currentTarget.classList.remove('dragging')
+                      }}
                       onClick={() => { setSelectedAlbumKey({ album: album.album, artist: album.artist }) }}
                     >
                       <CoverArt path={album.coverPath} coverClass="library-card-cover" />

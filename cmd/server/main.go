@@ -5,12 +5,14 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"flag"
 	"fmt"
 	"mime"
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"time"
 
 	"golang.org/x/term"
@@ -18,11 +20,14 @@ import (
 	"music-online-service/internal/auth"
 	"music-online-service/internal/collection"
 	"music-online-service/internal/config"
+	"music-online-service/internal/dedupe"
 	"music-online-service/internal/files"
 	"music-online-service/internal/library"
+	"music-online-service/internal/lyrics"
 	"music-online-service/internal/media"
 	"music-online-service/internal/playback"
 	"music-online-service/internal/roots"
+	"music-online-service/internal/tagfix"
 	"music-online-service/web"
 )
 
@@ -113,6 +118,14 @@ func run(configPath string) error {
 	// 标签解析器：目录浏览（TagLookup）与封面接口共用同一缓存实例
 	tagger := media.NewCachedTagger(cfg.CacheDir)
 
+	// 歌词关联库：索引与歌词文件存放在缓存目录的 lyrics 子目录，
+	// 索引键为歌曲虚拟路径，与标签是否存在无关
+	lyricsStore, err := lyrics.OpenStore(filepath.Join(cfg.CacheDir, "lyrics"))
+	if err != nil {
+		return err
+	}
+	lyricsSvc := lyrics.NewService(layout, tagger, lyricsStore)
+
 	// 各业务处理器：内部均按完整 /api 路径自行路由
 	authH := auth.NewHandler(
 		store,
@@ -122,8 +135,11 @@ func run(configPath string) error {
 	)
 	// 文件变更器：文件移动/重命名/删除后同步歌单与收藏中的路径引用。
 	// 同步在文件落盘之后尽力执行，失败只告警，不回滚已完成的文件操作。
-	fileMutator := files.NewMutator(cfg.StorageDir)
-	fileMutator.SetPathSyncer(collectionPathSync{store: collections})
+	// 按布局解析虚拟路径：只读库内的改名/移动/删除直接作用于库内文件，
+	// 跨盘移动由 fsmove 自动退化为「复制 → 校验 → 落位 → 删源」。
+	fileMutator := files.NewMutatorWithLayout(layout)
+	// 关联库与歌单/收藏共用 PathSyncer：文件移动/重命名/删除时同步更新引用
+	fileMutator.SetPathSyncer(pathSyncers{collectionPathSync{store: collections}, lyricsSvc})
 	// 分片上传管理器：Complete 成功后同样需要让音乐库缓存失效
 	uploadManager := files.NewUploadManager(cfg.StorageDir, cfg.CacheDir)
 	// 会话空闲有效期来自配置（默认 24 小时），并先清理上次进程遗留的过期分片，
@@ -142,8 +158,28 @@ func run(configPath string) error {
 		uploadManager,
 	)
 	mediaH := media.NewHandler(layout, tagger)
+	// 已关联歌词优先于同名 .lrc / 内嵌歌词
+	mediaH.SetBoundLyrics(lyricsSvc)
+	// 歌词搜索/绑定/解绑接口（本地优先，在线需显式勾选）
+	lyricsH := lyrics.NewHandler(lyricsSvc)
 	// 音乐库扫描：复用同一 tagger 的标签缓存，避免重复解析
 	libraryH := library.NewHandler(layout, tagger)
+	// 标签修复工具：扫描/分级/写回（只读库只允许输出副本）
+	tagfixH := tagfix.NewHandler(layout)
+	tagfixH.SetChangeNotifier(libraryH.Invalidate)
+	// 去重工具：按内容哈希查找重复音频，人工确认后移动到备份目录。
+	// 移动成功的文件已离开原路径：清理歌单/收藏引用并让音乐库缓存失效
+	dedupeH := dedupe.NewHandler(layout, tagger.Lookup)
+	dedupeH.SetMoveNotifier(func(paths []string) {
+		if err := collections.RemovePaths(paths); err != nil {
+			fmt.Fprintf(os.Stderr, "去重后清理歌单/收藏引用失败: %v\n", err)
+		}
+		// 被移入备份目录的文件同样清理歌词关联
+		if err := lyricsSvc.PathsRemoved(paths); err != nil {
+			fmt.Fprintf(os.Stderr, "去重后清理歌词关联失败: %v\n", err)
+		}
+		libraryH.Invalidate()
+	})
 	// 文件内容变化后立即让音乐库缓存失效：下次进入音乐库/收藏页即重新扫描，
 	// 不再依赖 60 秒缓存过期或手动点「刷新」（上传/改名/移动/删除/恢复均覆盖）
 	fileMutator.SetChangeNotifier(libraryH.Invalidate)
@@ -161,7 +197,10 @@ func run(configPath string) error {
 	apiMux.Handle("/api/trash", filesH)           // 回收站浏览
 	apiMux.Handle("/api/upload/", filesH)         // 分片上传三端点（子树）
 	apiMux.Handle("/api/media/", mediaH)          // 流式播放与封面（子树）
+	apiMux.Handle("/api/lyrics/", lyricsH)        // 歌词搜索/绑定/解绑（子树）
 	apiMux.Handle("/api/library", libraryH)       // 音乐库扫描与聚合（精确路径）
+	apiMux.Handle("/api/tools/tagfix/", tagfixH)  // 标签修复工具：scan/apply（子树）
+	apiMux.Handle("/api/tools/dedupe/", dedupeH)  // 去重工具：scan 流式/move（子树）
 	apiMux.Handle("/api/playlists", collectionH)  // 歌单列表/新建（精确路径）
 	apiMux.Handle("/api/playlists/", collectionH) // 歌单详情/改名/删除/条目（子树）
 	apiMux.Handle("/api/favorites", collectionH)  // 收藏查询/新增/取消（精确路径）
@@ -195,6 +234,32 @@ func run(configPath string) error {
 	// 阻塞监听；进程被信号终止时由运行时直接回收，defer 的 store.Close 兜底执行
 	fmt.Printf("服务已启动，监听 %s\n", cfg.Listen)
 	return http.ListenAndServe(cfg.Listen, mux)
+}
+
+// pathSyncers 把多个 PathSyncer 组合为一个：歌单/收藏与歌词关联库
+// 各自独立同步，某个失败不影响其他同步器（文件操作已完成，不回滚）。
+type pathSyncers []files.PathSyncer
+
+// PathsRemoved 依次通知各同步器清理路径引用。
+func (p pathSyncers) PathsRemoved(paths []string) error {
+	var errs []error
+	for _, s := range p {
+		if err := s.PathsRemoved(paths); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// PathRelocated 依次通知各同步器迁移路径引用。
+func (p pathSyncers) PathRelocated(oldPath, newPath string) error {
+	var errs []error
+	for _, s := range p {
+		if err := s.PathRelocated(oldPath, newPath); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // collectionPathSync 把文件路径变化同步到歌单与收藏（实现 files.PathSyncer）。

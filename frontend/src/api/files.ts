@@ -14,7 +14,8 @@ export interface MediaInfo {
 
 // 目录条目：name 为当前目录下的名称；size 单位字节；modTime 为 RFC3339 时间；
 // media 仅音频有（无标签时为零值对象），目录为 null；
-// readOnly 表示条目位于只读库（只读库不允许上传/新建/改名/移动/删除）
+// readOnly 表示条目来自只读库（仅限制上传，库内改名/移动/删除照常可用）；
+// mount 表示该条目是只读库的虚拟挂载根，不可改名/移动/删除
 export interface Entry {
   name: string
   isDir: boolean
@@ -22,10 +23,11 @@ export interface Entry {
   modTime: string
   media: MediaInfo | null
   readOnly: boolean
+  mount?: boolean
 }
 
 // 目录列表结果：entries 为条目数组；readOnly 标记当前目录是否位于只读库，
-// 前端据此隐藏"新建文件夹/上传"等写操作
+// 前端据此隐藏"上传"入口（新建文件夹等其他写操作仍然可用）
 export interface FileList {
   entries: Entry[]
   readOnly: boolean
@@ -41,6 +43,7 @@ export interface MoveResult {
 
 // 列出目录内容：path 为相对路径，'' 表示根目录（此时请求不带 query）。
 // 返回 {entries, readOnly}：存储根/可写目录 readOnly=false，只读库内为 true
+// （只读库仅限制上传，其他写操作接口在库内同样可用）
 export function listFiles(path: string): Promise<FileList> {
   const query = path === '' ? '' : `?path=${encodeURIComponent(path)}`
   return api<FileList>(`/api/files${query}`)

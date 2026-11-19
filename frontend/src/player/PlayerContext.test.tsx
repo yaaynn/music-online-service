@@ -180,6 +180,27 @@ describe('播放器上下文', () => {
     expect(playSpy).toHaveBeenCalledTimes(2)
   })
 
+  it('TestStopResetsPositionAndKeepsTrack', () => {
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause')
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA, trackB], 0) })
+    const audio = document.querySelector('audio')!
+    // 模拟已播到 42s：写回 currentTime 并派发 timeupdate 让上下文同步进度
+    act(() => {
+      audio.currentTime = 42
+      audio.dispatchEvent(new Event('timeupdate'))
+    })
+    expect(rp.player.position).toBe(42)
+    act(() => { rp.player.stop() })
+    // 停止 = 暂停 + 进度归零：音频真正暂停，当前曲目与整个队列保持不变
+    expect(pauseSpy).toHaveBeenCalledTimes(1)
+    expect(audio.currentTime).toBe(0)
+    expect(rp.player.position).toBe(0)
+    expect(rp.player.playing).toBe(false)
+    expect(rp.player.current).toBe(trackA)
+    expect(rp.player.queue).toEqual([trackA, trackB])
+  })
+
   it('TestPlayErrorHint', async () => {
     const rp = renderPlayer()
     act(() => { rp.player.play([trackA], 0) })

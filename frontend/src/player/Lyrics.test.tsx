@@ -1,6 +1,6 @@
 // 歌词组件测试：同步歌词高亮随进度切换、点击行跳转、无歌词/非同步歌词降级、
 // 请求失败降级，以及切歌复位与旧请求迟到响应的丢弃
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it, vi } from 'vitest'
@@ -115,8 +115,8 @@ describe('歌词组件', () => {
     render(<Lyrics path="a.mp3" position={10} onSeek={onSeek} />)
     const empty = await screen.findByText('暂无歌词')
     expect(empty).toHaveClass('lyrics-empty')
-    // 无歌词时不渲染可点击行
-    expect(screen.queryAllByRole('button')).toHaveLength(0)
+    // 无歌词时不渲染可点击歌词行（工具栏按钮不计入）
+    expect(document.querySelectorAll('.lyrics-line')).toHaveLength(0)
     expect(onSeek).not.toHaveBeenCalled()
   })
 
@@ -141,9 +141,9 @@ describe('歌词组件', () => {
     const staticBox = document.querySelector('.lyrics-static')
     expect(staticBox).not.toBeNull()
     expect(staticBox).toContainElement(first)
-    // 不高亮、不渲染按钮，点击文本不触发 seek
+    // 不高亮、不渲染歌词行按钮，点击文本不触发 seek
     expect(document.querySelectorAll('.lyrics-line-active')).toHaveLength(0)
-    expect(screen.queryAllByRole('button')).toHaveLength(0)
+    expect(document.querySelectorAll('.lyrics-line')).toHaveLength(0)
     const user = userEvent.setup()
     await user.click(first)
     expect(onSeek).not.toHaveBeenCalled()
@@ -159,7 +159,7 @@ describe('歌词组件', () => {
     render(<Lyrics path="a.mp3" position={0} onSeek={onSeek} />)
     const failed = await screen.findByText('歌词加载失败')
     expect(failed).toHaveClass('lyrics-empty')
-    expect(screen.queryAllByRole('button')).toHaveLength(0)
+    expect(document.querySelectorAll('.lyrics-line')).toHaveLength(0)
   })
 
   it('TestSwitchTrackResetsAndIgnoresStale', async () => {
@@ -213,5 +213,97 @@ describe('歌词组件', () => {
     expect(screen.getByRole('button', { name: '新歌第一句' })).toBeInTheDocument()
     // 切歌确实按新路径重新发起请求
     expect(requested).toEqual(['a.mp3', 'b.mp3'])
+  })
+
+  it('TestTranslationModes', async () => {
+    // 关联歌词带翻译：默认两者都显示，可切换为只显示翻译/只显示原文
+    localStorage.removeItem('music-online-lyrics-mode')
+    const translated: LyricsResult = {
+      synced: true,
+      source: 'bound',
+      lines: [
+        { time: 5, text: '原文一' },
+        { time: 15, text: '原文二' },
+      ],
+      translation: [
+        { time: 5, text: '译文一' },
+        { time: 15, text: '译文二' },
+      ],
+    }
+    server.use(
+      http.get('*/api/media/lyrics', () => HttpResponse.json(translated)),
+    )
+    const user = userEvent.setup()
+    render(<Lyrics path="a.mp3" position={6} onSeek={vi.fn()} />)
+    await screen.findByText('原文一')
+    expect(screen.getByText('译文一')).toBeInTheDocument()
+
+    // 只显示翻译：原文行不再渲染
+    await user.click(screen.getByRole('button', { name: '翻译' }))
+    expect(screen.queryByText('原文一')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '译文一' })).toBeInTheDocument()
+
+    // 只显示原文：翻译行不再渲染
+    await user.click(screen.getByRole('button', { name: '原文' }))
+    expect(screen.getByRole('button', { name: '原文一' })).toBeInTheDocument()
+    expect(screen.queryByText('译文一')).not.toBeInTheDocument()
+
+    // 恢复默认，避免影响后续用例
+    await user.click(screen.getByRole('button', { name: '两者' }))
+  })
+
+  it('TestLyricsSearchDialogBindsResult', async () => {
+    // 搜索弹窗：打开即本地搜索（不带 online），勾选后才传 online=1；
+    // 选择结果即提交绑定请求并关闭弹窗
+    localStorage.removeItem('music-online-lyrics-mode')
+    const searchCalls: URLSearchParams[] = []
+    let bindBody: { song: string; resultId: string } | null = null
+    server.use(
+      http.get('*/api/media/lyrics', () => HttpResponse.json(syncedResult)),
+      http.get('*/api/lyrics/search', ({ request }) => {
+        searchCalls.push(new URL(request.url).searchParams)
+        return HttpResponse.json({
+          results: [{
+            id: 'local:a.lrc',
+            kind: 'local',
+            title: '候选歌词',
+            artist: '',
+            album: '',
+            duration: 0,
+            synced: true,
+            hasTranslation: false,
+            file: 'a.lrc',
+            preview: [{ time: 0, text: '候选首行' }],
+          }],
+        })
+      }),
+      http.post('*/api/lyrics/bind', async ({ request }) => {
+        bindBody = await request.json() as { song: string; resultId: string }
+        return HttpResponse.json({ translated: false })
+      }),
+    )
+
+    const user = userEvent.setup()
+    render(<Lyrics path="a.mp3" position={0} onSeek={vi.fn()} />)
+    await screen.findByRole('button', { name: '第一句' })
+
+    await user.click(screen.getByRole('button', { name: '搜索歌词' }))
+    // 打开即搜索本地，默认不带在线参数
+    await screen.findByText('候选歌词')
+    expect(searchCalls[0].get('online')).toBeNull()
+
+    // 勾选在线并重新搜索
+    await user.click(screen.getByRole('checkbox', { name: '在线搜索' }))
+    await user.click(screen.getByRole('button', { name: '搜索' }))
+    await waitFor(() => {
+      expect(searchCalls.some((p) => p.get('online') === '1')).toBe(true)
+    })
+
+    await user.click(screen.getByRole('button', { name: '使用' }))
+    await waitFor(() => { expect(bindBody).not.toBeNull() })
+    expect(bindBody).toEqual({ song: 'a.mp3', resultId: 'local:a.lrc' })
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: '搜索歌词' })).not.toBeInTheDocument()
+    })
   })
 })

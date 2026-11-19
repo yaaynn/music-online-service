@@ -47,7 +47,7 @@ type (
 		UploadID string `json:"uploadId"`
 	}
 	// 目录浏览响应：entries 为条目数组，readOnly 标记当前目录是否位于只读库
-	// （根目录与存储根子目录恒为 false，只读库及其子目录为 true）。
+	// （仅信息性标记：库内文件可修改、可删除，只是不允许上传）。
 	listResponse struct {
 		Entries  []Entry `json:"entries"`
 		ReadOnly bool    `json:"readOnly"`
@@ -59,12 +59,13 @@ type (
 //     响应为 {entries:[...], readOnly:bool}；存储根同时挂载全部只读库的虚拟顶层目录
 //   - GET  /api/trash         回收站浏览：以 <storage>/.trash 为根，响应为 Entry 数组；
 //     回收站目录不存在时返回 200 []（空回收站是常态，非错误）
-//   - POST /api/files/mkdir   创建目录：200；已存在 409；路径非法 400；只读库 403
-//   - POST /api/files/rename  重命名：200 返回新相对路径；新名非法 400；源不存在 404；撞已有目标 409；只读库 403
+//   - POST /api/files/mkdir   创建目录：200；已存在 409；路径非法 400（只读库内允许）
+//   - POST /api/files/rename  重命名：200 返回新相对路径；新名非法 400；库挂载根 400；
+//     源不存在 404；撞已有目标 409（只读库内允许）
 //   - POST /api/files/move    批量移动：200 返回逐条结果；destDir 命中回收站 403；路径穿越 400；
-//     destDir 或任一 src 位于只读库 403（整单拒绝）
+//     库挂载根作源 400（只读库内作为源与目标均允许）
 //   - POST /api/files/trash   批量移入回收站：200 返回逐条结果；src 为回收站根本身 400；
-//     src 已位于回收站内 403；路径穿越 400；src 位于只读库 403（整单拒绝）
+//     src 已位于回收站内 403；路径穿越 400；库挂载根 400（只读库内文件允许移入）
 //   - GET  /api/files/download 文件下载（RFC 5987 附件头）：路径穿越 400；文件不存在 404；
 //     只读库内文件允许下载
 //   - POST /api/upload/init    分片上传建任务：200 {uploadId}；path 命中回收站 403；
@@ -76,8 +77,9 @@ type (
 //   - GET  /api/upload/status  查询会话已收分片：200（字段见 uploadStatus）；未知任务 404
 //   - POST /api/upload/cancel  取消并删除会话分片：200 {ok:true}；未知任务 404
 //
-// layout 提供「存储根 + 多个只读库」的虚拟路径解析；mutator 与 uploads 仍只作用于
-// storage 根，只读库的写操作由本层在调用前拦截并返回 403「只读库不允许修改」。
+// layout 提供「存储根 + 多个只读库」的虚拟路径解析；mutator 按同一布局解析，
+// 因此只读库内的改名/移动/删除都直接作用于库内文件——只读库仅表示"不允许上传"。
+// 上传端点仍只作用于 storage 根，命中只读库一律 403。
 // 参数 uploads 为分片上传管理器：nil 时全部 upload 端点一律返回 500（功能未装配）。
 func NewHandler(layout *roots.Layout, lookup TagLookup, mutator *Mutator, uploads *UploadManager) http.Handler {
 	mux := http.NewServeMux()
@@ -103,7 +105,8 @@ func NewHandler(layout *roots.Layout, lookup TagLookup, mutator *Mutator, upload
 			return
 		}
 
-		// 响应携带 readOnly：前端据此隐藏上传/新建/改名/移动/删除等写操作
+		// 响应携带 readOnly：仅用于"当前目录位于只读库"的来源标记，
+		// 前端据此隐藏上传入口；改名/移动/删除等写操作在库内仍然可用
 		httpx.WriteJSON(w, http.StatusOK, listResponse{Entries: entries, ReadOnly: readOnly})
 	})
 
@@ -160,12 +163,10 @@ func NewHandler(layout *roots.Layout, lookup TagLookup, mutator *Mutator, upload
 			httpx.WriteErr(w, http.StatusBadRequest, "请求体非法")
 			return
 		}
-		// 只读库拦截：解析目标路径，命中只读库整单拒绝，不进入 mutator
-		if _, readOnly, err := layout.Resolve(req.Path); err != nil {
+		// 路径合法性前置校验：只读库内允许创建目录（只读库仅限制上传），
+		// 但仍需经布局解析拦住穿越/绝对路径，错误口径与其他端点一致
+		if _, _, err := layout.Resolve(req.Path); err != nil {
 			httpx.WriteErr(w, http.StatusBadRequest, "路径非法")
-			return
-		} else if readOnly {
-			httpx.WriteErr(w, http.StatusForbidden, "只读库不允许修改")
 			return
 		}
 		if err := mutator.Mkdir(req.Path); err != nil {
@@ -196,12 +197,14 @@ func NewHandler(layout *roots.Layout, lookup TagLookup, mutator *Mutator, upload
 			httpx.WriteErr(w, http.StatusBadRequest, "请求体非法")
 			return
 		}
-		// 只读库拦截：源位于只读库时不允许重命名
-		if _, readOnly, err := layout.Resolve(req.Path); err != nil {
+		// 路径合法性前置校验：只读库内文件允许重命名，但库的挂载根是虚拟顶层目录入口，
+		// 改名等于把整库摘出虚拟路径空间——按"路径非法"整单 400 拒绝
+		if _, _, err := layout.Resolve(req.Path); err != nil {
 			httpx.WriteErr(w, http.StatusBadRequest, "路径非法")
 			return
-		} else if readOnly {
-			httpx.WriteErr(w, http.StatusForbidden, "只读库不允许修改")
+		}
+		if layout.IsMountRoot(req.Path) {
+			httpx.WriteErr(w, http.StatusBadRequest, "库的挂载根不可重命名")
 			return
 		}
 		newRel, err := mutator.Rename(req.Path, req.NewName)
@@ -242,12 +245,10 @@ func NewHandler(layout *roots.Layout, lookup TagLookup, mutator *Mutator, upload
 		}
 		// 预检全部路径合法性：穿越/绝对路径属于客户端参数错误，整单 400；
 		// 与逐项失败（如源不存在 → 200 + 每项 ok:false）相区分。
-		// 同时拦截只读库：destDir 或任一 src 位于只读库时整单 403，不得部分执行。
-		if _, readOnly, err := layout.Resolve(req.DestDir); err != nil {
+		// 只读库内允许作为移动源与目标（只读库仅限制上传）；但库的挂载根不可移动，
+		// 整单 400 拒绝，避免把整库从虚拟路径空间摘除
+		if _, _, err := layout.Resolve(req.DestDir); err != nil {
 			httpx.WriteErr(w, http.StatusBadRequest, "路径非法")
-			return
-		} else if readOnly {
-			httpx.WriteErr(w, http.StatusForbidden, "只读库不允许修改")
 			return
 		}
 		for _, p := range req.Paths {
@@ -257,11 +258,12 @@ func NewHandler(layout *roots.Layout, lookup TagLookup, mutator *Mutator, upload
 				httpx.WriteErr(w, http.StatusBadRequest, "路径非法")
 				return
 			}
-			if _, readOnly, err := layout.Resolve(p); err != nil {
+			if _, _, err := layout.Resolve(p); err != nil {
 				httpx.WriteErr(w, http.StatusBadRequest, "路径非法")
 				return
-			} else if readOnly {
-				httpx.WriteErr(w, http.StatusForbidden, "只读库不允许修改")
+			}
+			if layout.IsMountRoot(p) {
+				httpx.WriteErr(w, http.StatusBadRequest, "库的挂载根不可移动")
 				return
 			}
 		}
@@ -281,7 +283,7 @@ func NewHandler(layout *roots.Layout, lookup TagLookup, mutator *Mutator, upload
 			return
 		}
 		// 预检全部路径合法性（与 move 端点同构）：整单拒绝，不得部分执行；
-		// src 位于只读库时同样整单 403「只读库不允许修改」
+		// src 位于只读库内允许移入回收站（只读库仅限制上传），但库的挂载根不可删除
 		for _, p := range req.Paths {
 			// 控制者裁决：回收站目录本身不可作为操作对象 → 400。
 			// 必须先于 IsUnderTrash 判定——回收站根同样命中 IsUnderTrash，
@@ -295,12 +297,14 @@ func NewHandler(layout *roots.Layout, lookup TagLookup, mutator *Mutator, upload
 				httpx.WriteErr(w, http.StatusForbidden, "禁止移入回收站")
 				return
 			}
-			// 穿越/绝对路径属于客户端参数错误 → 400；只读库 → 403
-			if _, readOnly, err := layout.Resolve(p); err != nil {
+			// 穿越/绝对路径属于客户端参数错误 → 400
+			if _, _, err := layout.Resolve(p); err != nil {
 				httpx.WriteErr(w, http.StatusBadRequest, "路径非法")
 				return
-			} else if readOnly {
-				httpx.WriteErr(w, http.StatusForbidden, "只读库不允许修改")
+			}
+			// 库的挂载根不可删除：它是虚拟顶层目录入口，删除等于整库消失
+			if layout.IsMountRoot(p) {
+				httpx.WriteErr(w, http.StatusBadRequest, "库的挂载根不可删除")
 				return
 			}
 		}
@@ -335,12 +339,13 @@ func NewHandler(layout *roots.Layout, lookup TagLookup, mutator *Mutator, upload
 			httpx.WriteErr(w, http.StatusForbidden, "禁止移入回收站")
 			return
 		}
-		// 只读库前置拦截：上传目标目录必须位于存储根；路径非法与 Init 的错误口径保持一致
+		// 只读库前置拦截：上传目标目录必须位于存储根；路径非法与 Init 的错误口径保持一致。
+		// 名称中的"只读"只针对上传：库内改名/移动/删除等操作不受此拦截
 		if _, readOnly, err := layout.Resolve(req.Path); err != nil {
 			httpx.WriteErr(w, http.StatusBadRequest, "路径或文件名非法")
 			return
 		} else if readOnly {
-			httpx.WriteErr(w, http.StatusForbidden, "只读库不允许修改")
+			httpx.WriteErr(w, http.StatusForbidden, "只读库不允许上传")
 			return
 		}
 		id, err := uploads.Init(req.Path, req.Filename, req.TotalChunks)
@@ -415,7 +420,7 @@ func NewHandler(layout *roots.Layout, lookup TagLookup, mutator *Mutator, upload
 				httpx.WriteErr(w, http.StatusBadRequest, "路径非法")
 				return
 			} else if readOnly {
-				httpx.WriteErr(w, http.StatusForbidden, "只读库不允许修改")
+				httpx.WriteErr(w, http.StatusForbidden, "只读库不允许上传")
 				return
 			}
 		}

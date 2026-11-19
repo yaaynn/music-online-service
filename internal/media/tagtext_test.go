@@ -3,6 +3,7 @@
 package media
 
 import (
+	"strings"
 	"testing"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
@@ -213,5 +214,129 @@ func TestLookupRepairsBig5Tags(t *testing.T) {
 	}
 	if cached.Title != wantTitle || cached.Artist != wantArtist || cached.Album != wantAlbum {
 		t.Fatalf("磁盘缓存回读标签不符：title=%q artist=%q album=%q", cached.Title, cached.Artist, cached.Album)
+	}
+}
+
+// controlByteAlbum 构造真实库「蓝又时 - 秘密.mp3」专辑名的原始字节：
+// GBK 中文 + 全角数字/字母 + 中间混入的 BEL 控制字节（0x07）。
+// 该字段历史上被误判为可自动修复，写回后因控制字符又被判为损坏。
+func controlByteAlbum(t *testing.T) []byte {
+	t.Helper()
+	b := []byte("www.ee23.cn ")
+	b = append(b, gbkBytes(t, "提供分享")...)
+	b = append(b, []byte(" by.")...)
+	return append(b, 0xA3, 0xB7, 0x07, 0xA3, 0xC5)
+}
+
+// TestAnalyzeTagText 验证分级判定：可自动修复、需人工抉择、损坏与正常四种情况。
+// 其中"需抉择"的字节样本取自真实库中仍未修复的字段，确保工具不会擅自猜测。
+func TestAnalyzeTagText(t *testing.T) {
+	cases := []struct {
+		name      string // 用例名称
+		in        string // 待分析的标签文本
+		wantKind  string // 期望分级
+		wantCands int    // 期望候选数；-1 表示不校验
+	}{
+		{
+			// GBK 长序列，GB18030 明显优于 Big5，可自动修复
+			name:      "GBK 长序列可自动修复",
+			in:        latin1OfBytes([]byte{0xB0, 0xAE, 0xB5, 0xC4, 0xB9, 0xA9, 0xD1, 0xF8}),
+			wantKind:  TagAuto,
+			wantCands: 2,
+		},
+		{
+			// Big5 繁体，GB18030 解码落进私用区，方向唯一
+			name:      "Big5 可自动修复",
+			in:        latin1OfBytes(big5Bytes(t, "王心凌")),
+			wantKind:  TagAuto,
+			wantCands: -1,
+		},
+		{
+			// ID3v1 字段固定 30 字节，尾部可能残留残缺 UTF-8
+			name:      "ID3v1 截断 UTF-8 可自动修复",
+			in:        "03.亲爱的，那不是爱" + string([]byte{0xE6, 0x83}),
+			wantKind:  TagAuto,
+			wantCands: -1,
+		},
+		{
+			// 真实文件「谢霆峰 - 黄种人.mp3」的歌手字段：
+			// GB18030 得「谅綹網」、Big5 得「謝霆鋒」，两者常用字占比都偏低
+			name:      "GB18030 与 Big5 均不足信（谢霆峰）",
+			in:        latin1OfBytes([]byte{0xC1, 0xC2, 0xBE, 0x5E, 0xBE, 0x57}),
+			wantKind:  TagReview,
+			wantCands: 2,
+		},
+		{
+			// 真实文件「蓝又时 - 秘密.mp3」的歌手字段：只有 GB18030 可解，
+			// 但常用字占比低，工具不应自动确认
+			name:      "单一候选可信度不足（蓝又时）",
+			in:        latin1OfBytes([]byte{0xCB, 0x7B, 0xD3, 0xD6, 0x95, 0x72}),
+			wantKind:  TagReview,
+			wantCands: 1,
+		},
+		{
+			// 真实文件「童年.mp3」的标题字段：GB18030 葵礮 / Big5 鋼琴 都不足信
+			name:      "GB18030 与 Big5 平局（童年）",
+			in:        latin1OfBytes([]byte{0xBF, 0xFB, 0xB5, 0x5E, 0x2E, 0x54, 0x52, 0x41, 0x43, 0x4B, 0x31}),
+			wantKind:  TagReview,
+			wantCands: 2,
+		},
+		{
+			// 真实专辑名混有 BEL 控制字节：编码方向唯一，控制字符属于确定性噪声，
+			// 清除后可以自动修复；候选列表同样不应包含控制字符
+			name:      "含控制字符自动清洗",
+			in:        latin1OfBytes(controlByteAlbum(t)),
+			wantKind:  TagAuto,
+			wantCands: -1,
+		},
+		{
+			// 正常西文重音字母不得被当成中文候选（Müller 的字节按 GB18030 会解出
+			// 两个生僻汉字，必须被候选过滤掉）
+			name:     "正常西文保持 clean",
+			in:       "Müller & Söhne",
+			wantKind: TagClean,
+		},
+		{
+			// 含替换符与控制字符：字节本身已损坏，不可恢复
+			name:     "损坏字节标记 broken",
+			in:       "U\uFFFD - \t\uFFFD",
+			wantKind: TagBroken,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := AnalyzeTagText(tc.in)
+			if got.Kind != tc.wantKind {
+				t.Fatalf("Kind = %q，期望 %q（reason=%s）", got.Kind, tc.wantKind, got.Reason)
+			}
+			// 仅当用例指定候选数量时校验（-1 表示不校验）
+			if tc.wantCands >= 0 && len(got.Candidates) != tc.wantCands {
+				t.Fatalf("候选数 = %d，期望 %d（%+v）", len(got.Candidates), tc.wantCands, got.Candidates)
+			}
+			// review/broken 必须保留原文，工具不得据此自动写入
+			if (got.Kind == TagReview || got.Kind == TagBroken) && got.Fixed != tc.in {
+				t.Fatalf("review/broken 的 Fixed = %q，应保持原文 %q", got.Fixed, tc.in)
+			}
+		})
+	}
+}
+
+// TestAnalyzeControlBytesCleansText 验证含控制字节的字段在编码方向唯一时自动清洗：
+// 修复值与候选文本都不应再包含 BEL 等控制字符，写回后不会被再次判为损坏。
+func TestAnalyzeControlBytesCleansText(t *testing.T) {
+	got := AnalyzeTagText(latin1OfBytes(controlByteAlbum(t)))
+	if got.Kind != TagAuto {
+		t.Fatalf("Kind = %q，期望 auto（reason=%s）", got.Kind, got.Reason)
+	}
+	if strings.ContainsAny(got.Fixed, "\x00\x07") {
+		t.Fatalf("修复值 %q 仍含控制字符", got.Fixed)
+	}
+	if !strings.Contains(got.Fixed, "提供分享") {
+		t.Fatalf("修复值应保留中文正文，实际 %q", got.Fixed)
+	}
+	for _, c := range got.Candidates {
+		if strings.ContainsAny(c.Text, "\x00\x07") {
+			t.Fatalf("候选 %q 仍含控制字符", c.Text)
+		}
 	}
 }
