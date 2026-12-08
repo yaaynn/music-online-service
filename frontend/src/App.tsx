@@ -10,6 +10,10 @@ import { FilesPage } from './files/FilesPage'
 import { TrashPage } from './trash/TrashPage'
 import { TagFixPage } from './tagfix/TagFixPage'
 import { PlayingPage } from './player/PlayingPage'
+import { DesktopLyricsPage } from './player/DesktopLyricsPage'
+import { DesktopLyricsSearchPage } from './player/DesktopLyricsSearchPage'
+import { SettingsPage } from './settings/SettingsPage'
+import { DesktopLyricsSettingsPage } from './player/DesktopLyricsSettingsPage'
 
 export default function App() {
   return (
@@ -18,6 +22,12 @@ export default function App() {
       <Routes>
         {/* 登录页：无需登录即可访问 */}
         <Route path="/login" element={<LoginPage />} />
+        {/* 桌面歌词窗：独立于主布局与登录守卫，只消费主进程推送的载荷 */}
+        <Route path="/desktop-lyrics" element={<DesktopLyricsPage />} />
+        {/* 桌面歌词搜索窗：由歌词窗打开，复用歌词搜索弹窗 */}
+        <Route path="/desktop-lyrics-search" element={<DesktopLyricsSearchPage />} />
+        {/* 歌词设置窗：独立小型窗口，只通过 preload 读写主进程设置 */}
+        <Route path="/desktop-lyrics-settings" element={<DesktopLyricsSettingsPage />} />
         {/* 受保护区域：需登录，统一套用带侧栏的布局 */}
         <Route element={<RequireAuth><AppLayout /></RequireAuth>}>
           {/* 音乐库页：专辑/歌手聚合与页内详情，路径保持精确 /library */}
@@ -36,6 +46,8 @@ export default function App() {
           <Route path="/tools/tagfix" element={<TagFixPage />} />
           {/* 全屏播放页：展示当前曲目、歌词与控制，路径保持精确 /playing */}
           <Route path="/playing" element={<PlayingPage />} />
+          {/* 应用设置页：离线模式、自动加载歌词等运行时开关 */}
+          <Route path="/settings" element={<SettingsPage />} />
         </Route>
         {/* 其余路径一律回到文件页 */}
         <Route path="*" element={<Navigate to="/files" replace />} />

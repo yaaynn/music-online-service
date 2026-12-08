@@ -24,7 +24,11 @@ function Sidebar({ user, logout }: SidebarProps) {
   const { current } = usePlayer()
   return (
     <aside className="sidebar">
-      <div className="sidebar-brand">家庭云音乐</div>
+      <div className="sidebar-brand">
+        {/* 品牌标识：与 favicon 同一份 SVG，避免两处图形走样 */}
+        <img className="sidebar-brand-logo" src="/logo.svg" alt="" aria-hidden="true" />
+        <span>家庭云音乐</span>
+      </div>
       {/* 歌单快捷列表：位于「音乐库」菜单项上方，曲目行/专辑卡片可直接拖入加入 */}
       <PlaylistSidebar />
       <nav className="sidebar-nav">
@@ -45,6 +49,8 @@ function Sidebar({ user, logout }: SidebarProps) {
             <span className="sidebar-now-title">{current.media?.title || current.name}</span>
           )}
         </NavLink>
+        {/* 应用设置：离线模式、自动加载歌词等运行时开关 */}
+        <NavLink to="/settings" className="sidebar-link">设置</NavLink>
       </nav>
       <div className="sidebar-footer">
         {user !== null && <span className="sidebar-user">{user}</span>}
