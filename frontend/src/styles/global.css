@@ -91,19 +91,75 @@ input {
   color: var(--color-danger);
 }
 
-.btn-primary {
-  padding: 9px 0;
-  border: none;
+/* ===== 通用按钮（components/Button.tsx） ===== *//* 所有标准按钮共用：固定横向内边距、居中、不收缩、不换行，避免文字贴边 */
+.ui-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 16px;
+  border: 1px solid transparent;
   border-radius: 6px;
+  line-height: 1.2;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+/* 紧凑尺寸：工具栏、卡片与列表行操作 */
+.ui-btn--sm {
+  padding: 6px 12px;
+}
+
+/* 整宽按钮：表单提交与弹窗主操作 */
+.ui-btn--block {
+  width: 100%;
+}
+
+.ui-btn--primary {
   background: var(--color-primary);
   color: #fff;
 }
 
-.btn-primary:hover:enabled {
+.ui-btn--primary:hover:enabled {
   background: var(--color-primary-hover);
 }
 
-.btn-primary:disabled {
+.ui-btn--secondary {
+  border-color: var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
+.ui-btn--secondary:hover:enabled {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.ui-btn--danger {
+  border-color: var(--color-danger);
+  background: var(--color-danger);
+  color: #fff;
+}
+
+.ui-btn--danger:hover:enabled {
+  filter: brightness(0.95);
+}
+
+/* 描边危险按钮：避免工具栏里的删除操作过于抢眼 */
+.ui-btn--danger-outline {
+  border-color: var(--color-danger);
+  background: var(--color-surface);
+  color: var(--color-danger);
+}
+
+.ui-btn--danger-outline:hover:enabled {
+  border-color: var(--color-danger);
+  color: var(--color-danger);
+  background: rgba(217, 72, 72, 0.06);
+}
+
+.ui-btn:disabled {
   opacity: 0.6;
   cursor: not-allowed;
 }
@@ -135,6 +191,17 @@ input {
   font-size: 16px;
   font-weight: 600;
   color: #fff;
+  /* 品牌图标与文字横向对齐（图标使用同一份 SVG，避免两处不一致） */
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sidebar-brand-logo {
+  width: 22px;
+  height: 22px;
+  display: block;
+  flex-shrink: 0;
 }
 
 .sidebar-nav {
@@ -593,9 +660,92 @@ a.tree-name:hover {
   opacity: 0.7;
 }
 
+/* 模式按钮容器：为上方弹出的模式菜单提供定位上下文 */
+.player-mode-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+/* 长按/右键打开的模式菜单：向上展开并右对齐，避免超出窗口右缘 */
+.player-mode-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 30;
+  min-width: 152px;
+  padding: 6px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-surface);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* 菜单项：图标 + 名称，当前模式用主色和勾选标记区分 */
+.player-mode-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--color-text);
+  font-size: 13px;
+  text-align: left;
+}
+
+.player-mode-item:hover {
+  background: rgba(61, 111, 224, 0.08);
+}
+
+.player-mode-item.is-active {
+  color: var(--color-primary);
+}
+
+/* 当前项勾选图标推到最右侧 */
+.player-mode-check {
+  margin-left: auto;
+  display: flex;
+}
+
+/* 菜单展开时按钮保持高亮，提示菜单来源 */
+.player-mode.is-open {
+  color: var(--color-primary);
+  opacity: 1;
+}
+
 /* 均衡器入口的 SVG 图标：块级显示，与其余按钮的图标基线对齐 */
 .player-eq-icon {
   display: block;
+}
+
+/* 播放控制 SVG 图标：块级显示，避免行内基线让按钮高度随字体变化 */
+.transport-icon {
+  display: block;
+}
+
+/* 播放模式 SVG 图标：与播放控制图标一样块级显示 */
+.mode-icon {
+  display: block;
+}
+
+/* 桌面歌词入口的「词」字：字号略小于图标，字重加重保持视觉重量 */
+.player-desktop-label {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+/* 歌词窗已打开：入口用主色高亮，且不受按钮 hover 降透明度影响 */
+.player-desktop-btn.is-active,
+.player-desktop-btn.is-active:hover {
+  color: var(--color-primary);
+  opacity: 1;
 }
 
 /* 进度行：进度条占满剩余宽度，时间显示固定不换行 */
@@ -735,10 +885,17 @@ a.tree-name:hover {
 }
 
 /* 歌词区：占右侧约 40%，最高 60vh */
+/* 歌词区：使用视口确定高度，保证内部滚动容器有真实可滚动范围。
+   此前用百分比 flex-basis，父容器高度由内容撑开导致基准不确定，
+   内部滚动区随内容变高、超出部分被 overflow 裁掉且无法滚动。 */
 .playing-lyrics {
-  flex: 0 0 40%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 55vh;
+  max-height: 55vh;
+  flex: 0 0 55vh;
   max-width: 40%;
-  max-height: 60vh;
   overflow: hidden;
 }
 
@@ -779,7 +936,20 @@ a.tree-name:hover {
 /* 桌面歌词按钮：与播放列表同排的次要入口，仅 Electron 壳渲染 */
 .playing-desktop-lyrics-btn {
   color: var(--playing-text-muted);
-  font-size: 20px;
+  font-size: 15px;
+}
+
+/* 播放页桌面歌词入口的「词」字：与底栏保持同一字重 */
+.playing-desktop-label {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+/* 歌词窗已打开：播放页入口用强调色高亮 */
+.playing-desktop-lyrics-btn.is-active,
+.playing-desktop-lyrics-btn.is-active:hover {
+  color: var(--playing-accent);
 }
 
 .playing-desktop-lyrics-btn:hover {
@@ -817,21 +987,21 @@ a.tree-name:hover {
 
   .playing-lyrics {
     order: 2;
-    flex: 0 0 auto;
+    flex: 0 0 45vh;
     width: 100%;
     max-width: none;
-    max-height: 40vh;
+    height: 45vh;
+    max-height: 45vh;
   }
 
   .playing-cover {
     width: min(260px, 60vw);
   }
 
-  /* 内层歌词随外层同步收紧，避免末尾内容被裁掉无法滚动；
-     使用后代选择器提高特异性，确保覆盖后写的 60vh 基础规则 */
+  /* 内层歌词随外层收紧：高度由面板 flex 分配，不再单独限制 */
   .playing-lyrics .lyrics-scroll,
   .playing-lyrics .lyrics-static {
-    max-height: 40vh;
+    max-height: none;
   }
 }
 
@@ -958,6 +1128,12 @@ a.tree-name:hover {
   max-height: none;
 }
 
+/* 首尾留白：让第一行与最后一行也能滚动到容器垂直正中 */
+.lyrics-spacer {
+  flex: 0 0 40%;
+  pointer-events: none;
+}
+
 /* 翻译行：弱化显示，位于原文下方 */
 .lyrics-translation {
   display: block;
@@ -1044,8 +1220,30 @@ a.tree-name:hover {
 /* 搜索行：输入框占满，在线勾选与按钮固定在右侧 */
 .lyrics-dialog-search {
   display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* 歌名/歌手双输入：并排等宽，弹窗变窄时自动换行 */
+.lyrics-dialog-fields {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.lyrics-dialog-fields .lyrics-dialog-input {
+  flex: 1 1 160px;
+}
+
+/* 操作行：在线开关靠左，搜索按钮靠右 */
+.lyrics-dialog-actions {
+  display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.lyrics-dialog-actions .lyrics-dialog-online {
+  margin-right: auto;
 }
 
 .lyrics-dialog-input {
@@ -1061,17 +1259,27 @@ a.tree-name:hover {
   border-color: var(--color-primary);
 }
 
-.lyrics-dialog-online {
+/* 歌词源下拉：切换后立即按当前歌名/歌手重搜 */
+.lyrics-dialog-source {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   white-space: nowrap;
   color: var(--color-text-muted);
+  font-size: 13px;
 }
 
-.lyrics-dialog-submit {
-  padding: 7px 14px;
-  white-space: nowrap;
+.lyrics-dialog-source select {
+  padding: 6px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  outline: none;
+}
+
+.lyrics-dialog-source select:focus {
+  border-color: var(--color-primary);
 }
 
 .lyrics-dialog-warning {
@@ -1221,6 +1429,34 @@ a.tree-name:hover {
 /* 头部下方的首处统计留出间距 */
 .queue-header + .queue-count {
   margin: 10px 0;
+}
+
+/* 批量操作栏：全选与移除所选 */
+.queue-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.queue-select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
+/* 队列项复选框：与行内主按钮同级，点击不会触发播放 */
+.queue-select {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  accent-color: var(--color-primary);
+  cursor: pointer;
 }
 
 .queue-empty {
@@ -1447,28 +1683,6 @@ a.tree-name:hover {
   align-items: center;
   gap: 10px;
   margin-bottom: 12px;
-}
-
-.btn-toolbar {
-  padding: 6px 14px;
-  border: 1px solid var(--color-border);
-  border-radius: 6px;
-  background: var(--color-surface);
-}
-
-.btn-toolbar:hover {
-  border-color: var(--color-primary);
-  color: var(--color-primary);
-}
-
-/* 批量"删除"用危险色强调（移入回收站属破坏性操作） */
-.btn-toolbar-danger {
-  color: var(--color-danger);
-}
-
-.btn-toolbar-danger:hover {
-  border-color: var(--color-danger);
-  color: var(--color-danger);
 }
 
 /* 批量操作结果提示（成功 n 项 + 失败列表逐条文案） */
@@ -1813,11 +2027,182 @@ a.tree-name:hover {
   font-size: 13px;
 }
 
-/* 播放全部按钮：覆盖 .btn-primary 的纵向内边距，改为常规横向按钮 */
+/* 详情页播放全部按钮：靠右放置 */
 .library-play-all {
-  flex-shrink: 0;
   margin-left: auto;
-  padding: 8px 18px;
+}
+
+/* 目录树：单栏内嵌展开，行间以分隔线区隔 */
+.library-directory {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* 树顶部：总曲目数与歌单操作结果提示 */
+.library-tree-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 20px;
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+
+.library-tree-notice {
+  color: var(--color-primary);
+}
+
+.library-tree {
+  display: flex;
+  flex-direction: column;
+  /* 不裁剪溢出：目录行的「⋯」菜单需要浮在树容器之外 */
+  overflow: visible;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+
+.library-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.library-tree-row:hover {
+  background: rgba(61, 111, 224, 0.05);
+}
+
+/* 展开/收起按钮：只包箭头，点击区域保持 24×24 */
+.library-tree-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--color-text-muted);
+  flex-shrink: 0;
+}
+
+.library-tree-toggle:hover {
+  color: var(--color-primary);
+}
+
+/* 箭头展开时旋转 90° */
+.library-chevron {
+  transition: transform 0.15s ease;
+}
+
+.library-chevron-open {
+  transform: rotate(90deg);
+}
+
+.library-tree-folder {
+  display: flex;
+  color: var(--color-primary);
+  flex-shrink: 0;
+}
+
+/* 目录名占满剩余宽度，过长时省略 */
+.library-tree-name {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--color-text);
+  font: inherit;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-tree-name:hover {
+  color: var(--color-primary);
+}
+
+.library-tree-count {
+  color: var(--color-text-muted);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+/* 更多操作入口：行尾「⋯」按钮常驻显示，避免操作不可发现 */
+.library-tree-menu-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.library-tree-more {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 18px;
+  line-height: 1;
+}
+
+.library-tree-more:hover,
+.library-tree-more[aria-expanded='true'] {
+  color: var(--color-primary);
+  background: rgba(61, 111, 224, 0.1);
+}
+
+/* 目录操作菜单：浮在按钮下方，不参与行内布局 */
+.library-tree-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 10;
+  min-width: 132px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+}
+
+.library-tree-menu-item {
+  padding: 8px 10px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--color-text);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.library-tree-menu-item:hover {
+  background: rgba(61, 111, 224, 0.08);
+  color: var(--color-primary);
+}
+
+/* 从歌单移除：危险色与其它操作区分 */
+.library-tree-menu-danger {
+  color: var(--color-danger);
+}
+
+.library-tree-menu-danger:hover {
+  background: rgba(217, 72, 72, 0.08);
+  color: var(--color-danger);
+}
+
+/* 树内曲目列表去掉自身外框，避免与树容器形成双层边框 */
+.library-tree .library-track-list {
+  border: none;
+  border-radius: 0;
 }
 
 /* 曲目列表：白色卡片容器，行间以分隔线区隔 */
@@ -1994,10 +2379,6 @@ a.tree-name:hover {
   color: var(--color-danger);
 }
 
-.collections-retry {
-  flex-shrink: 0;
-}
-
 .collections-loading,
 .collections-empty,
 .collections-hint {
@@ -2021,10 +2402,6 @@ a.tree-name:hover {
   align-items: center;
   gap: 10px;
   margin-bottom: 16px;
-}
-
-.playlist-create-form .btn-primary {
-  padding: 8px 16px;
 }
 
 .playlist-name-input {
@@ -2111,19 +2488,6 @@ a.tree-name:hover {
 .playlist-confirm-text {
   color: var(--color-danger);
   font-size: 13px;
-}
-
-.btn-danger {
-  padding: 6px 14px;
-  border: 1px solid var(--color-danger);
-  border-radius: 6px;
-  background: var(--color-danger);
-  color: #fff;
-}
-
-.btn-danger:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
 }
 
 /* 歌单详情：曲目行 */
@@ -2350,10 +2714,6 @@ a.tree-name:hover {
   flex: 1;
 }
 
-.add-to-playlist-new {
-  width: 100%;
-}
-
 /* 收藏操作失败提示：右上角浮层，可手动关闭 */
 .collection-toast {
   position: fixed;
@@ -2496,11 +2856,6 @@ a.tree-name:hover {
 .favorites-card-sub {
   color: var(--color-text-muted);
   font-size: 12px;
-}
-
-.favorites-card .btn-primary {
-  flex-shrink: 0;
-  padding: 7px 16px;
 }
 
 /* ===== 标签修复工具页 ===== */
@@ -2858,11 +3213,6 @@ a.tree-name:hover {
 
 .tagfix-pending {
   color: var(--color-text-muted);
-}
-
-/* 覆盖 .btn-primary 默认的纵向内边距，与工具栏按钮高度一致 */
-.tagfix-apply {
-  padding: 8px 18px;
 }
 
 /* ===== 侧栏歌单列表（支持拖拽加入） ===== */
@@ -3536,5 +3886,671 @@ a.tree-name:hover {
   margin: 0;
   color: var(--color-text-muted);
   font-size: 12px;
+}
+
+/* ===== 桌面歌词窗（/desktop-lyrics） ===== */
+/* 窗口为透明悬浮层：页面铺满视口，四周留白作为拖动区；
+   字号/字体/颜色/透明度由主进程配置换算成 CSS 变量，页面不重复实现样式逻辑 */
+.desktop-lyrics-page {
+  --desktop-lyrics-font-size: 24px;
+  --desktop-lyrics-font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --desktop-lyrics-font-weight: 700;
+  --desktop-lyrics-opacity: 1;
+  --desktop-lyrics-color: rgba(255, 255, 255, 0.45);
+  --desktop-lyrics-color-sung: #ffffff;
+  --desktop-lyrics-translation-color: rgba(255, 255, 255, 0.4);
+  --desktop-lyrics-translation-color-sung: rgba(255, 255, 255, 0.88);
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  padding: 14px 22px;
+  overflow: hidden;
+  opacity: var(--desktop-lyrics-opacity);
+  /* 整页可拖；内容区设为 no-drag，保证双击穿透能收到事件 */
+  -webkit-app-region: drag;
+  user-select: none;
+  font-family: var(--desktop-lyrics-font-family);
+}
+
+.desktop-lyrics-card {
+  width: 100%;
+  min-width: 0;
+  /* 非穿透模式：半透明底板让歌词压在任意壁纸上都能看清 */
+  box-sizing: border-box;
+  padding: 10px 16px;
+  border-radius: 14px;
+  background: rgba(0, 0, 0, 0.28);
+  transition: background-color 0.18s ease, opacity 0.18s ease;
+  -webkit-app-region: no-drag;
+  /* 按住可拖动窗口：用抓取光标提示可拖动 */
+  cursor: grab;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  /* 透明窗口叠在任意桌面背景上，文字加暗色阴影保证可读性 */
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.7);
+}
+
+/* 穿透模式：底板全透明；鼠标移到歌词上时整块歌词淡出，明确提示此刻点击会穿透到下层 */
+.desktop-lyrics-page--click-through .desktop-lyrics-card {
+  background: transparent;
+}
+
+.desktop-lyrics-page--click-through .desktop-lyrics-card:hover {
+  opacity: 0.35;
+}
+
+.desktop-lyrics-title {
+  font-size: calc(var(--desktop-lyrics-font-size) * 0.42);
+  color: rgba(255, 255, 255, 0.72);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.desktop-lyrics-current {
+  font-size: var(--desktop-lyrics-font-size);
+  font-weight: var(--desktop-lyrics-font-weight);
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.desktop-lyrics-translation {
+  font-size: calc(var(--desktop-lyrics-font-size) * 0.58);
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.desktop-lyrics-next {
+  font-size: calc(var(--desktop-lyrics-font-size) * 0.62);
+  color: rgba(255, 255, 255, 0.5);
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.desktop-lyrics-time {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.45);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 逐字染色：与播放页同一套算法，色值来自设置项换算的变量 */
+.desktop-lyrics-char {
+  color: var(--desktop-lyrics-color);
+  transition: color 0.2s linear;
+}
+
+.desktop-lyrics-char-sung {
+  color: var(--desktop-lyrics-color-sung);
+}
+
+.desktop-lyrics-translation .desktop-lyrics-char {
+  color: var(--desktop-lyrics-translation-color);
+}
+
+.desktop-lyrics-translation .desktop-lyrics-char-sung {
+  color: var(--desktop-lyrics-translation-color-sung);
+}
+
+/* ===== 竖排：三列从左到右 = 歌名 / 主歌词 / 翻译 =====
+   每列使用 vertical-lr，文字自上而下、列从左往右，
+   逐字染色仍按文本顺序，形成自上而下的卡拉 OK */
+.desktop-lyrics-page--vertical {
+  padding: 6px 8px;
+  align-items: stretch;
+  justify-content: center;
+}
+
+.desktop-lyrics-page--vertical .desktop-lyrics-card {
+  position: relative;
+  height: 100%;
+  /* 三列横向排列，顺序由 DOM 决定：标题 → 主歌词 → 翻译 */
+  flex-direction: row;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 10px;
+  /* 顶部留给悬浮工具栏，底部留给时间 */
+  padding: 40px 10px 24px;
+}
+
+/* 三列都改为真实竖排：vertical-lr 让后续列向右延伸 */
+.desktop-lyrics-page--vertical .desktop-lyrics-title,
+.desktop-lyrics-page--vertical .desktop-lyrics-current,
+.desktop-lyrics-page--vertical .desktop-lyrics-translation {
+  writing-mode: vertical-lr;
+  /* 拉丁字母直立排列，中英文混排时都保持可读 */
+  text-orientation: upright;
+  /* 竖排下不再单行截断，超长内容向右换列 */
+  white-space: normal;
+  overflow: hidden;
+  text-overflow: clip;
+  line-height: 1.15;
+  height: 100%;
+  /* 允许三列按可用宽度收缩：原先不允许收缩时，
+     26% + 58% + 38% 会超出卡片宽度，最右侧的翻译被窗口裁掉 */
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* 歌名最左，字号最小，限制宽度避免长标题挤占歌词 */
+.desktop-lyrics-page--vertical .desktop-lyrics-title {
+  max-width: 26%;
+  font-size: calc(var(--desktop-lyrics-font-size) * 0.34);
+}
+
+/* 主歌词居中列，允许换列但限制总宽 */
+.desktop-lyrics-page--vertical .desktop-lyrics-current {
+  max-width: 58%;
+  text-align: center;
+}
+
+/* 翻译放在主歌词右侧 */
+.desktop-lyrics-page--vertical .desktop-lyrics-translation {
+  max-width: 38%;
+  text-align: center;
+}
+
+/* 时间不参与三列，固定在右下角横排 */
+.desktop-lyrics-page--vertical .desktop-lyrics-time {
+  position: absolute;
+  right: 8px;
+  bottom: 4px;
+  writing-mode: horizontal-tb;
+}
+
+/* 工具栏：默认透明，鼠标移入整页时淡入。
+   面板本身不做原生拖拽区，否则悬停面板空白处会丢失 hover 导致面板闪隐；
+   拖动统一交给左侧锚点 */
+.desktop-lyrics-toolbar {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.45);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease;
+  -webkit-app-region: no-drag;
+  white-space: nowrap;
+}
+
+.desktop-lyrics-page:hover .desktop-lyrics-toolbar {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* 拖动锚：位于面板内，随面板一起显隐；按下进入拖动态并变蓝 */
+.desktop-lyrics-anchor {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-right: 2px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 0.8);
+  cursor: grab;
+  transition: color 0.18s ease, background-color 0.18s ease, border-color 0.18s ease;
+  -webkit-app-region: no-drag;
+}
+
+.desktop-lyrics-anchor:hover {
+  border-color: rgba(255, 255, 255, 0.55);
+  background: rgba(255, 255, 255, 0.26);
+  color: #ffffff;
+}
+
+/* 拖动中：整个锚点变蓝，明确反馈已按住 */
+.desktop-lyrics-anchor.is-dragging {
+  border-color: #6f9bff;
+  background: rgba(111, 155, 255, 0.24);
+  color: #6f9bff;
+  cursor: grabbing;
+}
+
+.desktop-lyrics-grip {
+  display: block;
+}
+
+/* 按钮不参与拖动，保证点击事件能正常触发；图标居中 */
+.desktop-lyrics-tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 24px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 12px;
+  line-height: 1;
+  -webkit-app-region: no-drag;
+}
+
+.desktop-lyrics-tool:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+/* 穿透进行中：只改图标颜色，不用背景色区分 */
+.desktop-lyrics-tool.is-active {
+  color: #ffc247;
+}
+
+.desktop-lyrics-tool.is-active:hover {
+  background: transparent;
+  color: #ffd166;
+}
+
+.desktop-lyrics-tool-sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 4px;
+  background: rgba(255, 255, 255, 0.2);
+}
+
+/* ===== 歌词设置窗（/desktop-lyrics-settings） ===== */
+/* 普通窗口页面：沿用应用浅色主题变量，与主窗口视觉一致 */
+.lyrics-settings-page {
+  min-height: 100vh;
+  padding: 20px 22px 28px;
+  background: var(--color-bg);
+  color: var(--color-text);
+}
+
+.lyrics-settings-header {
+  margin-bottom: 16px;
+}
+
+.lyrics-settings-title {
+  margin: 0 0 4px;
+  font-size: 18px;
+}
+
+.lyrics-settings-subtitle {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.lyrics-settings-error {
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fdf0f0;
+  color: var(--color-danger);
+  font-size: 13px;
+}
+
+.lyrics-settings-loading {
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+
+.lyrics-settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.lyrics-settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+}
+
+.lyrics-settings-group-title {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.lyrics-settings-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.lyrics-settings-label {
+  width: 56px;
+  flex-shrink: 0;
+}
+
+.lyrics-settings-range {
+  flex: 1;
+  min-width: 0;
+}
+
+.lyrics-settings-value {
+  width: 52px;
+  text-align: right;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.lyrics-settings-select {
+  flex: 1;
+  padding: 4px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 13px;
+}
+
+.lyrics-settings-swatches {
+  display: flex;
+  gap: 8px;
+}
+
+/* 颜色色块：圆形预览，选中时用主色描边标识 */
+.lyrics-settings-swatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 2px solid var(--color-border);
+  border-radius: 50%;
+}
+
+.lyrics-settings-swatch.is-active {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 2px rgba(61, 111, 224, 0.2);
+}
+
+/* 分段按钮：对齐/布局等互斥选项共用 */
+.lyrics-settings-segment {
+  display: flex;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+}
+
+.lyrics-settings-segment-btn {
+  padding: 4px 12px;
+  border: none;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 13px;
+}
+
+.lyrics-settings-segment-btn + .lyrics-settings-segment-btn {
+  border-left: 1px solid var(--color-border);
+}
+
+.lyrics-settings-segment-btn.is-active {
+  background: var(--color-primary);
+  color: #ffffff;
+}
+
+.lyrics-settings-checks {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 12px;
+}
+
+.lyrics-settings-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.lyrics-settings-check input {
+  width: 15px;
+  height: 15px;
+}
+
+.lyrics-settings-check-standalone {
+  margin-top: 2px;
+}
+
+/* ===== 应用设置页：离线模式 / 自动加载歌词 ===== */
+.settings-page {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 28px 24px 56px;
+}
+
+.settings-header h1 {
+  margin: 0 0 6px;
+  font-size: 22px;
+}
+
+.settings-header p {
+  margin: 0 0 20px;
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+
+.settings-card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 18px 20px;
+  border-bottom: 1px solid var(--color-border);
+  cursor: pointer;
+}
+
+.settings-row:last-child {
+  border-bottom: none;
+}
+
+.settings-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.settings-row-title {
+  font-size: 14px;
+}
+
+.settings-row-desc {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--color-text-muted);
+}
+
+/* 开关：用 checkbox 绘制轨道与圆点，不引入额外组件 */
+.settings-switch {
+  flex: none;
+  width: 42px;
+  height: 24px;
+  appearance: none;
+  border-radius: 999px;
+  background: var(--color-border);
+  position: relative;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.settings-switch::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  transition: transform 0.15s ease;
+}
+
+.settings-switch:checked {
+  background: var(--color-primary);
+}
+
+.settings-switch:checked::after {
+  transform: translateX(18px);
+}
+
+.settings-switch:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.settings-status {
+  margin-top: 12px;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+/* 服务器地址卡：与开关卡保持相同圆角与边框，间距由相邻卡片规则提供 */
+.settings-card + .settings-card {
+  margin-top: 16px;
+}
+
+.settings-server {
+  padding: 18px 20px;
+}
+
+.settings-server-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 14px;
+}
+
+.settings-server-controls {
+  display: flex;
+  align-items: center;
+  /* 窄屏时按钮换行，避免输入框被挤到不可用 */
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* 地址输入框：等宽字体便于核对 IP 与端口 */
+.settings-server-input {
+  flex: 1;
+  min-width: 220px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font: 13px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.settings-server-input:focus {
+  outline: none;
+  border-color: var(--color-primary);
+}
+
+.settings-server-input:disabled {
+  opacity: 0.6;
+}
+
+.settings-server-button {
+  flex: none;
+  height: 34px;
+  padding: 0 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.settings-server-button:hover:not(:disabled) {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.settings-server-button.primary {
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+  color: #ffffff;
+}
+
+.settings-server-button.primary:hover:not(:disabled) {
+  border-color: var(--color-primary-hover);
+  background: var(--color-primary-hover);
+  color: #ffffff;
+}
+
+.settings-server-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.settings-server-error {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--color-danger);
+}
+
+.settings-server-notice {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--color-primary);
+}
+
+/* 浏览器只读展示：等宽地址 + 说明文字 */
+.settings-server-readonly {
+  margin: 0;
+  font-size: 13px;
+}
+
+.settings-server-readonly code {
+  padding: 4px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-bg);
+  font: 13px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* ===== 桌面歌词搜索窗：整页作为搜索弹窗的容器 ===== */
+.desktop-lyrics-search-page {
+  min-height: 100vh;
+  padding: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--color-bg);
+  color: var(--color-text);
+}
+
+.desktop-lyrics-search-empty {
+  color: var(--color-text-muted);
+  font-size: 14px;
+}
+
+/* 工具栏按钮禁用态（无当前曲目时的搜索入口） */
+.desktop-lyrics-tool:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
 
