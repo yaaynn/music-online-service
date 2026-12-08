@@ -11,6 +11,7 @@ import { UploadCancelledError, UploadSessionError } from '../api/upload'
 import { clearStoredUpload } from './sessions'
 import { UploadConflictDialog } from '../files/Dialogs'
 import { notifyFilesChanged } from '../files/events'
+import { Button } from '../components/Button'
 
 // 上传按钮组件
 export function UploadButton({ currentPath, onUploaded }: {
@@ -176,16 +177,16 @@ export function UploadButton({ currentPath, onUploaded }: {
           e.target.value = ''
         }}
       />
-      <button type="button" className="btn-toolbar" disabled={busy} onClick={() => inputRef.current?.click()}>
+      <Button variant="secondary" size="sm" disabled={busy} onClick={() => inputRef.current?.click()}>
         上传
-      </button>
+      </Button>
       {/* 上传状态条：文件名 + 百分比；旁边的取消按钮中止整批并清理服务端分片 */}
       {progress !== null && (
         <>
           <span className="upload-progress">{progress.name} {progress.percent}%</span>
-          <button type="button" className="btn-toolbar" onClick={cancelUploads}>
+          <Button variant="secondary" size="sm" onClick={cancelUploads}>
             取消
-          </button>
+          </Button>
         </>
       )}
       {/* 中性提示（如主动取消） */}

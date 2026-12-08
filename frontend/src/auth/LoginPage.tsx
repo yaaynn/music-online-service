@@ -3,6 +3,7 @@ import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ApiError } from '../api/client'
+import { Button } from '../components/Button'
 import { useAuth } from './AuthContext'
 
 export function LoginPage() {
@@ -58,9 +59,9 @@ export function LoginPage() {
         {error !== null && (
           <p className="form-error" role="alert">{error}</p>
         )}
-        <button className="btn-primary" type="submit" disabled={submitting}>
+        <Button type="submit" block disabled={submitting}>
           登录
-        </button>
+        </Button>
       </form>
     </div>
   )

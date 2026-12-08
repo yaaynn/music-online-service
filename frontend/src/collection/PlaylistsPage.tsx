@@ -19,6 +19,7 @@ import { playlistItemToTrack } from './queue'
 import { notifyPlaylistsChanged, usePlaylistsChanged } from './events'
 import { useFilesChanged } from '../files/events'
 import { usePlayer } from '../player/PlayerContext'
+import { Button } from '../components/Button'
 
 // 名称前端校验：与后端保持一致（去空白后 1–50 字符），减少无效请求
 function validateName(raw: string): string {
@@ -144,16 +145,14 @@ export function PlaylistsPage() {
             <p className="collections-subtitle">共 {playlists.length} 个歌单</p>
           )}
         </div>
-        <button
-          type="button"
-          className="btn-primary"
+        <Button
           onClick={() => {
             setCreating(true)
             setError('')
           }}
         >
           新建歌单
-        </button>
+        </Button>
       </header>
 
       {/* 新建表单 */}
@@ -169,12 +168,11 @@ export function PlaylistsPage() {
             disabled={submitting}
             autoFocus
           />
-          <button type="submit" className="btn-primary" disabled={submitting}>
+          <Button type="submit" disabled={submitting}>
             {submitting ? '创建中…' : '创建'}
-          </button>
-          <button
-            type="button"
-            className="btn-toolbar"
+          </Button>
+          <Button
+            variant="secondary"
             disabled={submitting}
             onClick={() => {
               setCreating(false)
@@ -183,7 +181,7 @@ export function PlaylistsPage() {
             }}
           >
             取消
-          </button>
+          </Button>
         </form>
       )}
 
@@ -218,12 +216,11 @@ export function PlaylistsPage() {
                     disabled={submitting}
                     autoFocus
                   />
-                  <button type="submit" className="btn-primary" disabled={submitting}>
+                  <Button type="submit" disabled={submitting}>
                     {submitting ? '保存中…' : '保存'}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-toolbar"
+                  </Button>
+                  <Button
+                    variant="secondary"
                     disabled={submitting}
                     onClick={() => {
                       setEditingId(null)
@@ -231,7 +228,7 @@ export function PlaylistsPage() {
                     }}
                   >
                     取消
-                  </button>
+                  </Button>
                 </form>
               ) : (
                 <>
@@ -241,9 +238,9 @@ export function PlaylistsPage() {
                     <span className="playlist-row-count">{pl.count} 首</span>
                   </Link>
                   <div className="playlist-row-actions">
-                    <button
-                      type="button"
-                      className="btn-toolbar"
+                    <Button
+                      variant="secondary"
+                      size="sm"
                       aria-label={`重命名歌单 ${pl.name}`}
                       onClick={() => {
                         setEditingId(pl.id)
@@ -253,32 +250,32 @@ export function PlaylistsPage() {
                       }}
                     >
                       重命名
-                    </button>
+                    </Button>
                     {confirmingId === pl.id ? (
                       /* 两步确认：第一次点击删除只展开确认条，避免误删 */
                       <span className="playlist-confirm">
                         <span className="playlist-confirm-text">确认删除？</span>
-                        <button
-                          type="button"
-                          className="btn-danger"
+                        <Button
+                          variant="danger"
+                          size="sm"
                           disabled={deleting}
                           onClick={() => { void remove(pl) }}
                         >
                           {deleting ? '删除中…' : '确认'}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-toolbar"
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="sm"
                           disabled={deleting}
                           onClick={() => { setConfirmingId(null) }}
                         >
                           取消
-                        </button>
+                        </Button>
                       </span>
                     ) : (
-                      <button
-                        type="button"
-                        className="btn-toolbar"
+                      <Button
+                        variant="secondary"
+                        size="sm"
                         aria-label={`删除歌单 ${pl.name}`}
                         onClick={() => {
                           setConfirmingId(pl.id)
@@ -287,7 +284,7 @@ export function PlaylistsPage() {
                         }}
                       >
                         删除
-                      </button>
+                      </Button>
                     )}
                   </div>
                 </>
@@ -378,14 +375,12 @@ export function PlaylistDetailPage() {
               <h1 className="collections-title">{detail.name}</h1>
               <p className="collections-subtitle">共 {detail.count} 首</p>
             </div>
-            <button
-              type="button"
-              className="btn-primary"
+            <Button
               disabled={queue.length === 0}
               onClick={() => { play(queue, 0) }}
             >
               播放全部
-            </button>
+            </Button>
           </header>
 
           {detail.items.length === 0 ? (

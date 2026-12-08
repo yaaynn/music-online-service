@@ -6,6 +6,7 @@ import { errorMessage } from '../api/client'
 import { fetchLibrary } from '../api/library'
 import type { LibraryResult, LibraryTrack } from '../api/library'
 import { CoverArt } from '../components/CoverArt'
+import { Button } from '../components/Button'
 import { useFilesChanged } from '../files/events'
 import { usePlayer } from '../player/PlayerContext'
 import type { Track } from '../player/PlayerContext'
@@ -127,13 +128,9 @@ export function FavoritesPage() {
         </div>
         {/* 歌曲标签页提供整组播放 */}
         {tab === 'track' && favorites.track.length > 0 && (
-          <button
-            type="button"
-            className="btn-primary"
-            onClick={() => { play(trackQueue, 0) }}
-          >
+          <Button onClick={() => { play(trackQueue, 0) }}>
             播放全部
-          </button>
+          </Button>
         )}
       </header>
 
@@ -156,9 +153,9 @@ export function FavoritesPage() {
       {loadError !== '' && (
         <p className="collections-error" role="alert">
           {loadError}
-          <button type="button" className="btn-toolbar collections-retry" onClick={() => { void refresh() }}>
+          <Button variant="secondary" size="sm" onClick={() => { void refresh() }}>
             重试
-          </button>
+          </Button>
         </p>
       )}
       {/* 首次加载提示：仅在当前标签页无数据时展示，避免覆盖已有内容 */}
@@ -173,9 +170,9 @@ export function FavoritesPage() {
       {tab !== 'track' && libraryError !== '' && (
         <p className="collections-error" role="alert">
           {libraryError}
-          <button type="button" className="btn-toolbar collections-retry" onClick={() => { void loadLibrary() }}>
+          <Button variant="secondary" size="sm" onClick={() => { void loadLibrary() }}>
             重试
-          </button>
+          </Button>
         </p>
       )}
 
@@ -235,14 +232,12 @@ export function FavoritesPage() {
                   <span className="favorites-card-name">{f.album}</span>
                   <span className="favorites-card-sub">{f.artist} · {tracks.length} 首</span>
                 </div>
-                <button
-                  type="button"
-                  className="btn-primary"
+                <Button
                   disabled={tracks.length === 0}
                   onClick={() => { play(tracks.map(libraryToTrack), 0) }}
                 >
                   播放全部
-                </button>
+                </Button>
                 <FavoriteAlbumButton album={f.album} artist={f.artist} />
               </div>
             )
@@ -262,14 +257,12 @@ export function FavoritesPage() {
                   <span className="favorites-card-name">{f.artist}</span>
                   <span className="favorites-card-sub">{tracks.length} 首</span>
                 </div>
-                <button
-                  type="button"
-                  className="btn-primary"
+                <Button
                   disabled={tracks.length === 0}
                   onClick={() => { play(tracks.map(libraryToTrack), 0) }}
                 >
                   播放全部
-                </button>
+                </Button>
                 <FavoriteArtistButton artist={f.artist} />
               </div>
             )

@@ -2,6 +2,7 @@
 // 用户逐条抉择后，以「输出副本」或「原地改写（强制备份）」两种方式写回。
 // 只读库只是来源标记（该库无法上传），库内文件同样可以原地改写（仍强制备份）。
 import { useMemo, useState } from 'react'
+import { Button } from '../components/Button'
 import { ConfirmDialog } from '../files/Dialogs'
 import { notifyFilesChanged } from '../files/events'
 import {
@@ -325,9 +326,9 @@ export function TagFixPage() {
             placeholder="输入虚拟路径，如 影音/old_music；留空扫描存储根"
             onChange={(e) => setDir(e.target.value)}
           />
-          <button className="btn-toolbar" type="submit" disabled={loading}>
+          <Button variant="secondary" type="submit" disabled={loading}>
             {loading ? '扫描中…' : '扫描'}
-          </button>
+          </Button>
         </div>
       </form>
 
@@ -447,14 +448,12 @@ export function TagFixPage() {
             <span className="tagfix-pending">
               待写入 {pending.files} 个文件 / {pending.fields} 个字段
             </span>
-            <button
-              type="button"
-              className="btn-primary tagfix-apply"
+            <Button
               disabled={pending.files === 0}
               onClick={() => setConfirmOpen(true)}
             >
               执行写入
-            </button>
+            </Button>
           </div>
         </>
       )}

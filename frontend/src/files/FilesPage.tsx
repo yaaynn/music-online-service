@@ -10,6 +10,7 @@ import type { Entry, MoveResult } from '../api/files'
 import { isAudio, isVideo } from '../api/media'
 import { usePlayer } from '../player/PlayerContext'
 import type { Track } from '../player/PlayerContext'
+import { Button } from '../components/Button'
 import { VideoModal } from '../player/VideoModal'
 import { encodePathSegments } from './EntryList'
 import { FileTree } from './FileTree'
@@ -209,9 +210,9 @@ export function FilesPage() {
       <div className="files-toolbar">
         {/* 新建文件夹入口：当前目录加载完成即可渲染，加载中不可触发 */}
         {ready && (
-          <button type="button" className="btn-toolbar" onClick={openNewFolder}>
+          <Button variant="secondary" size="sm" onClick={openNewFolder}>
             新建文件夹
-          </button>
+          </Button>
         )}
         {/* 上传入口：只读库仅限制上传，因此仅在此处保留 readOnly 判断 */}
         {ready && !readOnly && (
@@ -219,19 +220,19 @@ export function FilesPage() {
         )}
         {/* 去重入口：任何目录都可用（扫描是只读操作，移动项由面板按文件选择决定） */}
         {ready && (
-          <button type="button" className="btn-toolbar" onClick={openDedupe}>
+          <Button variant="secondary" size="sm" onClick={openDedupe}>
             查找重复文件
-          </button>
+          </Button>
         )}
         {selected.size > 0 && (
           <>
             {/* 展开集合为数组：Set 保持勾选顺序，即请求体中 paths 的顺序 */}
-            <button type="button" className="btn-toolbar" onClick={() => openMove([...selected])}>
+            <Button variant="secondary" size="sm" onClick={() => openMove([...selected])}>
               移动
-            </button>
-            <button type="button" className="btn-toolbar btn-toolbar-danger" onClick={() => openTrash([...selected])}>
+            </Button>
+            <Button variant="danger-outline" size="sm" onClick={() => openTrash([...selected])}>
               删除
-            </button>
+            </Button>
           </>
         )}
       </div>
