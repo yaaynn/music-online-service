@@ -1,4 +1,4 @@
-// MSW 默认 handlers：覆盖后端全部 31 个端点的默认 200 响应，
+// MSW 默认 handlers：覆盖后端全部端点的默认 200 响应，
 // 各测试用例可经 server.use() 覆盖任意端点以模拟失败分支
 import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
@@ -107,6 +107,12 @@ export const server = setupServer(
   // 移除条目：默认返回空条目详情
   http.delete('*/api/playlists/:id/items/:itemId', ({ params }) =>
     HttpResponse.json({ ...playlistSummary(Number(params.id), '测试歌单'), items: [] })),
+  // 按目录批量移除：默认删除 0 条并返回空条目详情（需要数量断言的用例自行覆盖）
+  http.delete('*/api/playlists/:id/items', ({ params }) =>
+    HttpResponse.json({
+      removed: 0,
+      playlist: { ...playlistSummary(Number(params.id), '测试歌单'), items: [] },
+    })),
 
   // ===== 收藏 =====
   // 收藏列表：默认空
@@ -124,4 +130,14 @@ export const server = setupServer(
   http.put('*/api/player/position', () => HttpResponse.json({ updated: true })),
   // 整份快照写入：默认返回递增后的 revision
   http.put('*/api/player', () => HttpResponse.json({ revision: 1 })),
+
+  // ===== 应用设置 =====
+  // 读取设置：默认离线模式关闭、自动加载歌词开启（与后端默认值一致）
+  http.get('*/api/settings', () =>
+    HttpResponse.json({ offlineMode: false, autoLoadLyrics: true })),
+  // 保存设置：默认回显请求体
+  http.put('*/api/settings', async ({ request }) => {
+    const body = await request.json() as { offlineMode: boolean; autoLoadLyrics: boolean }
+    return HttpResponse.json(body)
+  }),
 )

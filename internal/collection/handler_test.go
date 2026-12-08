@@ -187,6 +187,62 @@ func TestPlaylistHTTPCRUD(t *testing.T) {
 	}
 }
 
+// TestPlaylistHTTPRemoveItemsByPrefix 验证按目录批量移除：删除目录直属与子目录条目，
+// 不误伤前缀相似的兄弟目录；空目录参数返回 400，重复移除返回 0。
+func TestPlaylistHTTPRemoveItemsByPrefix(t *testing.T) {
+	_, h := newTestServer(t, "alice")
+
+	created := decode[Playlist](t, doJSON(t, h, http.MethodPost, "/api/playlists", map[string]string{"name": "通勤"}))
+	base := "/api/playlists/" + itoa(created.ID)
+	rec := doJSON(t, h, http.MethodPost, base+"/items", map[string]any{
+		"items": []map[string]string{
+			{"path": "dir/1.mp3", "name": "1.mp3"},
+			{"path": "dir/sub/2.mp3", "name": "2.mp3"},
+			{"path": "dir2/3.mp3", "name": "3.mp3"},
+			{"path": "other.mp3", "name": "other.mp3"},
+		},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("加曲状态码: %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 空目录参数：拒绝执行，避免误删整个歌单
+	rec = doJSON(t, h, http.MethodDelete, base+"/items", nil)
+	if rec.Code != http.StatusBadRequest || errorMessageOf(t, rec) != "目录路径不能为空" {
+		t.Fatalf("空目录应 400，实际: %d %q", rec.Code, rec.Body.String())
+	}
+
+	// dir：删除直属与子目录两首；dir2 与根下文件保留
+	rec = doJSON(t, h, http.MethodDelete, base+"/items?prefix=dir", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("批量移除状态码: %d body=%s", rec.Code, rec.Body.String())
+	}
+	result := decode[struct {
+		Removed  int64  `json:"removed"`
+		Playlist Detail `json:"playlist"`
+	}](t, rec)
+	if result.Removed != 2 || result.Playlist.Count != 2 {
+		t.Fatalf("批量移除结果异常: removed=%d count=%d", result.Removed, result.Playlist.Count)
+	}
+	paths := make([]string, 0, len(result.Playlist.Items))
+	for _, item := range result.Playlist.Items {
+		paths = append(paths, item.Path)
+	}
+	if strings.Join(paths, ",") != "dir2/3.mp3,other.mp3" {
+		t.Fatalf("保留条目异常: %v", paths)
+	}
+
+	// 再次移除同一目录：0 首，歌单内容不变
+	rec = doJSON(t, h, http.MethodDelete, base+"/items?prefix=dir", nil)
+	result = decode[struct {
+		Removed  int64  `json:"removed"`
+		Playlist Detail `json:"playlist"`
+	}](t, rec)
+	if rec.Code != http.StatusOK || result.Removed != 0 || result.Playlist.Count != 2 {
+		t.Fatalf("重复移除应无变化，实际: %d removed=%d count=%d", rec.Code, result.Removed, result.Playlist.Count)
+	}
+}
+
 // TestPlaylistHTTPValidation 验证名称与参数校验的中文错误响应。
 func TestPlaylistHTTPValidation(t *testing.T) {
 	_, h := newTestServer(t, "alice")

@@ -114,6 +114,20 @@ export function removePlaylistItem(id: number, itemId: number): Promise<Playlist
   return api<PlaylistDetail>(`/api/playlists/${id}/items/${itemId}`, { method: 'DELETE' })
 }
 
+// 按目录批量移除的响应：removed 为实际删除数量，playlist 为删除后的详情
+export interface RemoveByPrefixResult {
+  removed: number
+  playlist: PlaylistDetail
+}
+
+// DELETE /api/playlists/{id}/items?prefix=目录：一次移除目录（含子目录）下的全部条目
+export function removePlaylistItemsByPrefix(id: number, prefix: string): Promise<RemoveByPrefixResult> {
+  const params = new URLSearchParams({ prefix })
+  return api<RemoveByPrefixResult>(`/api/playlists/${id}/items?${params.toString()}`, {
+    method: 'DELETE',
+  })
+}
+
 // GET /api/favorites?kind=...：按类型查询收藏列表
 export async function fetchFavorites(kind: FavoriteKind): Promise<Favorite[]> {
   const res = await api<{ items: Favorite[] }>(`/api/favorites?kind=${kind}`)

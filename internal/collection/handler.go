@@ -29,6 +29,7 @@ func NewHandler(store *Store) http.Handler {
 	mux.HandleFunc("PATCH /api/playlists/{id}", h.renamePlaylist)
 	mux.HandleFunc("DELETE /api/playlists/{id}", h.deletePlaylist)
 	mux.HandleFunc("POST /api/playlists/{id}/items", h.addItems)
+	mux.HandleFunc("DELETE /api/playlists/{id}/items", h.removeItemsUnderPrefix)
 	mux.HandleFunc("DELETE /api/playlists/{id}/items/{itemId}", h.removeItem)
 	// 收藏：按类型查询 / 新增（幂等）/ 取消（幂等）
 	mux.HandleFunc("GET /api/favorites", h.listFavorites)
@@ -271,6 +272,36 @@ func (h *handler) removeItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, detail)
+}
+
+// removeItemsUnderPrefix 处理 DELETE /api/playlists/{id}/items?prefix=目录：
+// 一次删除该目录及其子目录下的全部条目，返回删除数量与最新详情。
+func (h *handler) removeItemsUnderPrefix(w http.ResponseWriter, r *http.Request) {
+	user, ok := username(w, r)
+	if !ok {
+		return
+	}
+	id, ok := playlistID(w, r)
+	if !ok {
+		return
+	}
+
+	// 目录路径来自音乐库的虚拟路径，空白值没有明确语义，直接拒绝
+	prefix := strings.TrimSpace(r.URL.Query().Get("prefix"))
+	if prefix == "" {
+		httpx.WriteErr(w, http.StatusBadRequest, "目录路径不能为空")
+		return
+	}
+
+	detail, removed, err := h.store.RemoveItemsUnderPrefix(user, id, prefix)
+	if err != nil {
+		writeStoreError(w, err, "移除曲目")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, struct {
+		Removed  int64   `json:"removed"`  // 实际删除的条目数
+		Playlist *Detail `json:"playlist"` // 删除后的歌单详情
+	}{Removed: removed, Playlist: detail})
 }
 
 // validKind 判断收藏类型是否为三种受支持值之一。

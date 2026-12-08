@@ -479,6 +479,45 @@ func (s *Store) RemoveItem(username string, id int64, itemID int64) (*Detail, er
 	return s.GetPlaylist(username, id)
 }
 
+// escapeLike 转义 SQL LIKE 的通配符，使目录前缀按字面量匹配。
+func escapeLike(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}
+
+// RemoveItemsUnderPrefix 删除歌单中位于指定目录下的全部条目，
+// 返回最新详情与实际删除数量。
+// 只匹配 prefix 本身及 prefix + "/" 开头的路径，避免 "dir" 误伤 "dir2"。
+func (s *Store) RemoveItemsUnderPrefix(username string, id int64, prefix string) (*Detail, int64, error) {
+	// 先校验歌单归属，避免操作他人歌单
+	if _, err := s.playlistSummary(username, id); err != nil {
+		return nil, 0, err
+	}
+
+	// LIKE 的转义符声明为反斜杠；prefix 中的通配符已转义，末尾的 /% 才是通配
+	res, err := s.db.Exec(
+		`DELETE FROM playlist_items WHERE playlist_id = ? AND (path = ? OR path LIKE ? ESCAPE '\')`,
+		id, prefix, escapeLike(prefix)+"/%",
+	)
+	if err != nil {
+		return nil, 0, fmt.Errorf("批量删除歌单条目: %w", err)
+	}
+	removed, err := res.RowsAffected()
+	if err != nil {
+		return nil, 0, fmt.Errorf("读取删除结果: %w", err)
+	}
+	// 有实际删除时才更新时间戳，空操作不改变歌单排序
+	if removed > 0 {
+		if _, err := s.db.Exec(`UPDATE playlists SET updated_at = ? WHERE id = ?`, nowString(), id); err != nil {
+			return nil, 0, fmt.Errorf("更新歌单时间: %w", err)
+		}
+	}
+	detail, err := s.GetPlaylist(username, id)
+	if err != nil {
+		return nil, 0, err
+	}
+	return detail, removed, nil
+}
+
 // normalizeFavorite 按收藏类型清空与该类型无关的键字段：
 // 歌曲只以 path 区分，专辑以 album+artist 区分，歌手以 artist 区分。
 // 这样同一对象的重复收藏会落到同一主键上，PUT 天然幂等。
