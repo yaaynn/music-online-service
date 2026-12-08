@@ -3,13 +3,18 @@
 import { api } from './client'
 import type { LyricLine } from './media'
 
-// 搜索结果类别：bound=已关联，local=库内 .lrc，stored=歌词库内文件，online=LRCLIB
+// 搜索结果类别：bound=已关联，local=库内 .lrc，stored=歌词库内文件，online=在线
 export type LyricsResultKind = 'bound' | 'local' | 'stored' | 'online'
+
+// 在线歌词源：local 表示只查本地；auto 表示 LRCLIB 优先、非官方源后备
+export type LyricsSource = 'local' | 'auto' | 'netease' | 'qq' | 'kugou' | 'lrclib'
 
 // 单条候选结果
 export interface LyricsSearchResult {
   id: string
   kind: LyricsResultKind
+  // 在线结果的具体来源；本地结果为空
+  source?: LyricsSource
   title: string
   artist: string
   album: string
@@ -32,10 +37,15 @@ export interface LyricsBindResult {
   translated: boolean
 }
 
-// 搜索歌词：本地结果始终返回；online 为 true 时才请求在线来源
-export function searchLyrics(path: string, q: string, online: boolean): Promise<LyricsSearchResponse> {
-  const params = new URLSearchParams({ path, q })
-  if (online) params.set('online', '1')
+// 搜索歌词：歌名与歌手分开传参，本地结果始终返回；
+// source 选择在线来源，local 时完全不访问外网
+export function searchLyrics(
+  path: string,
+  title: string,
+  artist: string,
+  source: LyricsSource,
+): Promise<LyricsSearchResponse> {
+  const params = new URLSearchParams({ path, title, artist, source })
   return api<LyricsSearchResponse>(`/api/lyrics/search?${params.toString()}`)
 }
 

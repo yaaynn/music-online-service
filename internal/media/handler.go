@@ -1,6 +1,7 @@
 package media
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,6 +15,12 @@ import (
 // 由内置来源（同名 .lrc → 内嵌歌词）继续兜底。
 type BoundLyrics interface {
 	AssociatedLyrics(absPath, virtualPath string) (LyricsResult, bool)
+}
+
+// AutoLyrics 是可选的「自动加载歌词」能力：
+// 在已关联、同名 .lrc、内嵌歌词全部为空后调用，成功时直接返回新歌词。
+type AutoLyrics interface {
+	AutoBindLyrics(ctx context.Context, absPath, virtualPath string) (LyricsResult, bool)
 }
 
 // Handler 是媒体域路由处理器；bound 允许装配方注入歌词关联库。
@@ -164,6 +171,16 @@ func NewHandler(layout *roots.Layout, tagger *CachedTagger) *Handler {
 		} else if lrc, ok := readLRCFile(abs); ok {
 			// 未装配标签解析器：跳过内嵌来源，但仍可读取同名 .lrc
 			res = lrc
+		}
+
+		// 完全没有任何歌词时，按设置尝试自动搜索并绑定第一条（离线模式只查本地）
+		if len(res.Lines) == 0 {
+			if auto, ok := h.bound.(AutoLyrics); ok {
+				if bound, boundOK := auto.AutoBindLyrics(r.Context(), abs, rel); boundOK {
+					httpx.WriteJSON(w, http.StatusOK, bound)
+					return
+				}
+			}
 		}
 
 		httpx.WriteJSON(w, http.StatusOK, res)

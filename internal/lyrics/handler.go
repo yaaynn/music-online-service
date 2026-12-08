@@ -1,5 +1,5 @@
 // 歌词域 HTTP 接口：
-//   - GET    /api/lyrics/search?path=&q=&online=  搜索候选歌词（本地优先，online=1 时追加在线）
+//   - GET    /api/lyrics/search?path=&title=&artist=&source=  搜索候选歌词（本地优先，source 选择在线源）
 //   - POST   /api/lyrics/bind                     建立歌曲与歌词的关联
 //   - DELETE /api/lyrics/bind?path=               解除关联
 //
@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 
 	"music-online-service/internal/httpx"
 )
@@ -18,7 +19,9 @@ import (
 func NewHandler(svc *Service) http.Handler {
 	mux := http.NewServeMux()
 
-	// GET /api/lyrics/search：本地结果始终返回；online=1/true 时追加在线结果
+	// GET /api/lyrics/search：本地结果始终返回；source 指定在线来源
+	//（auto / lrclib / netease / qq / kugou），为空或 local 时只查本地。
+	// 歌名与歌手分开传参，避免同名歌曲被混在一起
 	mux.HandleFunc("GET /api/lyrics/search", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		songPath := q.Get("path")
@@ -26,8 +29,14 @@ func NewHandler(svc *Service) http.Handler {
 			httpx.WriteErr(w, http.StatusBadRequest, "缺少歌曲路径")
 			return
 		}
-		online := q.Get("online") == "1" || q.Get("online") == "true"
-		resp, err := svc.Search(r.Context(), songPath, q.Get("q"), online)
+		source := strings.ToLower(strings.TrimSpace(q.Get("source")))
+		switch source {
+		case "", SourceLocal, SourceAuto, SourceLRCLIB, SourceNetease, SourceQQ, SourceKugou:
+		default:
+			httpx.WriteErr(w, http.StatusBadRequest, "未知歌词源")
+			return
+		}
+		resp, err := svc.Search(r.Context(), songPath, q.Get("title"), q.Get("artist"), source)
 		if err != nil {
 			httpx.WriteErr(w, http.StatusBadRequest, err.Error())
 			return

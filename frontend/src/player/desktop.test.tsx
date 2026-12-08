@@ -10,6 +10,7 @@ import { PlayerProvider, usePlayer } from './PlayerContext'
 import type { Track } from './PlayerContext'
 import { useDesktopBridge } from './desktop'
 import type { DesktopLyricsPayload } from './desktop'
+import { notifyLyricsChanged } from './lyricsEvents'
 import { server } from '../test/msw-handlers'
 
 // 构造媒体标签：专辑与封面用固定缺省值，聚焦标题/歌手断言
@@ -121,6 +122,8 @@ describe('桌面桥接', () => {
     act(() => { rp.player.play([trackA], 0) })
     const first = lastPayload(updateLyrics)
     expect(first.title).toBe('标题A')
+    // 桌面歌词搜索窗依赖 path 打开搜索，因此载荷必须携带当前曲目路径
+    expect(first.path).toBe('a.mp3')
     expect(first.artist).toBe('歌手A')
     expect(first.playing).toBe(true)
 
@@ -155,6 +158,11 @@ describe('桌面桥接', () => {
         { time: 5, text: '第一句' },
         { time: 15, text: '第二句' },
       ],
+      // 翻译行与原文按行号对应：用于验证桌面歌词翻译下发
+      translation: [
+        { time: 5, text: '翻译一' },
+        { time: 15, text: '翻译二' },
+      ],
     }
     server.use(
       http.get('*/api/media/lyrics', () => HttpResponse.json(lyrics)),
@@ -168,6 +176,7 @@ describe('桌面桥接', () => {
       expect(lastPayload(updateLyrics).nextLyric).toBe('第一句')
     })
     expect(lastPayload(updateLyrics).currentLyric).toBe('')
+    expect(lastPayload(updateLyrics).currentTranslation).toBe('')
     expect(lastPayload(updateLyrics).lineProgress).toBe(0)
 
     // 行内中段：5→15 区间按字数估算填充 1.5s，5.75 秒时约为 50%
@@ -175,13 +184,106 @@ describe('桌面桥接', () => {
     act(() => { rp.player.seek(5.75) })
     act(() => { vi.advanceTimersByTime(500) })
     expect(lastPayload(updateLyrics).lineProgress).toBeCloseTo(0.5, 2)
+    expect(lastPayload(updateLyrics).currentTranslation).toBe('翻译一')
 
     // 跳转到第二行之后：当前行为第二句、下一行为空，末行填充已满
     act(() => { rp.player.seek(20) })
     act(() => { vi.advanceTimersByTime(500) })
     const payload = lastPayload(updateLyrics)
     expect(payload.currentLyric).toBe('第二句')
+    expect(payload.currentTranslation).toBe('翻译二')
     expect(payload.nextLyric).toBe('')
     expect(payload.lineProgress).toBe(1)
+  })
+
+  it('TestTranslationMatchedByTimeWhenLineCountsDiffer', async () => {
+    // 独立翻译文件常缺空白行，导致翻译行数少于原文；
+    // 桌面歌词必须按时间就近匹配，不能因行数不一致丢弃整份翻译
+    const lyrics: LyricsResult = {
+      synced: true,
+      source: 'lrc',
+      lines: [
+        { time: 5, text: '第一句' },
+        { time: 15, text: '第二句' },
+      ],
+      translation: [
+        { time: 15.2, text: '翻译二' },
+      ],
+    }
+    server.use(
+      http.get('*/api/media/lyrics', () => HttpResponse.json(lyrics)),
+    )
+    const updateLyrics = installDesktop()
+    const rp = renderBridge()
+    act(() => { rp.player.play([trackA], 0) })
+
+    // 歌词返回后停在首行之前：当前行与翻译都为空
+    await waitFor(() => {
+      expect(lastPayload(updateLyrics).nextLyric).toBe('第一句')
+    })
+    expect(lastPayload(updateLyrics).currentTranslation).toBe('')
+
+    // 进入第二行：翻译按时间（15 与 15.2，容差 1 秒）匹配到「翻译二」
+    vi.useFakeTimers()
+    act(() => { rp.player.seek(15.2) })
+    act(() => { vi.advanceTimersByTime(500) })
+    const payload = lastPayload(updateLyrics)
+    expect(payload.currentLyric).toBe('第二句')
+    expect(payload.currentTranslation).toBe('翻译二')
+  })
+
+  it('TestForwardsPlayerCommands', () => {
+    // 歌词窗没有独立播放器：命令必须经桥接落到主窗口这唯一实例
+    let commandHandler: ((command: 'prev' | 'next' | 'toggle') => void) | null = null
+    const unsubscribe = vi.fn()
+    window.mosDesktop = {
+      isDesktop: true,
+      updateLyrics: vi.fn(),
+      toggleLyricsWindow: vi.fn(),
+      onPlayerCommand: (callback) => {
+        commandHandler = callback
+        return unsubscribe
+      },
+    }
+    const rp = renderBridge()
+    // 两首曲目从第一首开始播放
+    const trackB: Track = { path: 'b.mp3', name: 'b.mp3', media: mediaOf('标题B', '歌手B') }
+    act(() => { rp.player.play([trackA, trackB], 0) })
+    expect(rp.player.current?.path).toBe('a.mp3')
+    expect(rp.player.playing).toBe(true)
+
+    // 下一首：命令在 act 内触发，播放器切换到第二首
+    act(() => { commandHandler?.('next') })
+    expect(rp.player.current?.path).toBe('b.mp3')
+
+    // 播放暂停：toggle 把播放态从播放翻到暂停
+    act(() => { commandHandler?.('toggle') })
+    expect(rp.player.playing).toBe(false)
+
+    // 卸载时取消订阅，避免歌词窗命令重复触发
+    rp.unmount()
+    expect(unsubscribe).toHaveBeenCalledTimes(1)
+  })
+
+  it('TestLyricsChangedRefreshesCurrentTrack', async () => {
+    // 歌词接口先返回旧歌词，绑定事件后返回新歌词；
+    // 桥接应重新拉取并推送，不需要切换歌曲
+    let lyricText = '绑定前的歌词'
+    server.use(
+      http.get('*/api/media/lyrics', () => HttpResponse.json({
+        synced: true,
+        source: 'bound',
+        lines: [{ time: 0, text: lyricText }],
+      })),
+    )
+    const updateLyrics = installDesktop()
+    const rp = renderBridge()
+    act(() => { rp.player.play([trackA], 0) })
+    await waitFor(() => expect(lastPayload(updateLyrics).currentLyric).toBe('绑定前的歌词'))
+
+    // 模拟歌词绑定成功：本地事件触发桥接重新拉取
+    lyricText = '绑定后的歌词'
+    act(() => { notifyLyricsChanged() })
+    await waitFor(() => expect(lastPayload(updateLyrics).currentLyric).toBe('绑定后的歌词'))
   })
 })

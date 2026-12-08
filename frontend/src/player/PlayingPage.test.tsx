@@ -112,7 +112,7 @@ describe('全屏播放页', () => {
     await user.click(screen.getByRole('button', { name: '停止' }))
     expect(audio.currentTime).toBe(0)
     expect(screen.getByText('标题A')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '播放' })).toHaveTextContent('▶')
+    expect(screen.getByRole('button', { name: '播放' }).querySelector('svg')).not.toBeNull()
   })
 
   it('TestNextPrevSwitchTrack', async () => {

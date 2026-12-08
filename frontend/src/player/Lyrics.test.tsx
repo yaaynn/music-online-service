@@ -286,6 +286,18 @@ describe('歌词组件', () => {
       .toBeGreaterThan(0)
   })
 
+  it('TestScrollAreaHasCenteringSpacers', async () => {
+    // 滚动区首尾各有占位：让第一行/最后一行也能滚到正中
+    server.use(
+      http.get('*/api/media/lyrics', () => HttpResponse.json(syncedResult)),
+    )
+    render(<Lyrics path="a.mp3" position={5} onSeek={vi.fn()} />)
+    await waitFor(() => {
+      expect(document.querySelector('.lyrics-scroll')).not.toBeNull()
+    })
+    expect(document.querySelectorAll('.lyrics-scroll > .lyrics-spacer')).toHaveLength(2)
+  })
+
   it('TestLyricsSearchDialogBindsResult', async () => {
     // 搜索弹窗：打开即本地搜索（不带 online），勾选后才传 online=1；
     // 选择结果即提交绑定请求并关闭弹窗
@@ -318,19 +330,25 @@ describe('歌词组件', () => {
     )
 
     const user = userEvent.setup()
-    render(<Lyrics path="a.mp3" position={0} onSeek={vi.fn()} />)
+    render(
+      <Lyrics path="a.mp3" title="晴天" artist="周杰伦" position={0} onSeek={vi.fn()} />,
+    )
     await screen.findByRole('button', { name: '第一句' })
 
     await user.click(screen.getByRole('button', { name: '搜索歌词' }))
-    // 打开即搜索本地，默认不带在线参数
+    // 打开即按默认来源（自动：LRCLIB 优先）搜索；歌名/歌手分开提交
     await screen.findByText('候选歌词')
-    expect(searchCalls[0].get('online')).toBeNull()
+    expect(searchCalls[0].get('source')).toBe('auto')
+    expect(screen.getByRole('combobox', { name: '歌词源' })).toHaveValue('auto')
+    expect(searchCalls[0].get('title')).toBe('晴天')
+    expect(searchCalls[0].get('artist')).toBe('周杰伦')
+    expect(screen.getByRole('textbox', { name: '歌曲名称' })).toHaveValue('晴天')
+    expect(screen.getByRole('textbox', { name: '歌手' })).toHaveValue('周杰伦')
 
-    // 勾选在线并重新搜索
-    await user.click(screen.getByRole('checkbox', { name: '在线搜索' }))
-    await user.click(screen.getByRole('button', { name: '搜索' }))
+    // 切换歌词源立即重搜
+    await user.selectOptions(screen.getByRole('combobox', { name: '歌词源' }), 'qq')
     await waitFor(() => {
-      expect(searchCalls.some((p) => p.get('online') === '1')).toBe(true)
+      expect(searchCalls.some((p) => p.get('source') === 'qq')).toBe(true)
     })
 
     await user.click(screen.getByRole('button', { name: '使用' }))

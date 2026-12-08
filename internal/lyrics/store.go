@@ -39,9 +39,9 @@ type indexFile struct {
 // Store 是歌词关联库：内存索引 + 原子写盘，进程内串行访问。
 type Store struct {
 	mu      sync.Mutex
-	dir     string             // 歌词目录（index.json 与歌词文件同目录）
-	index   string             // index.json 的绝对路径
-	entries map[string]Entry   // 歌曲虚拟路径 → 关联记录
+	dir     string           // 歌词目录（index.json 与歌词文件同目录）
+	index   string           // index.json 的绝对路径
+	entries map[string]Entry // 歌曲虚拟路径 → 关联记录
 }
 
 // OpenStore 打开（或初始化）歌词目录：

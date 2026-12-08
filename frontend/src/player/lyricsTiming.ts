@@ -38,3 +38,29 @@ export function lineProgress(position: number, start: number, end: number): numb
   const ratio = (position - start) / (end - start)
   return Math.min(1, Math.max(0, ratio))
 }
+
+// 取与某行原文对应的翻译文本（播放页与桌面歌词共用同一套匹配规则）：
+//   - 翻译行数与原文一致时按行号对应（在线双语歌词通常逐行对齐）；
+//   - 行数不一致时按时间就近匹配（容差 1 秒），避免整份翻译被丢弃或错位；
+//   - 无翻译或未匹配到时返回 null，展示时只渲染原文行。
+export function translationAt(
+  translation: LyricLine[],
+  lines: LyricLine[],
+  index: number,
+): string | null {
+  if (translation.length === 0 || index < 0 || index >= lines.length) return null
+  if (translation.length === lines.length) {
+    return translation[index]?.text ?? null
+  }
+  const time = lines[index].time
+  let best = -1
+  let bestDiff = 1
+  for (let i = 0; i < translation.length; i += 1) {
+    const diff = Math.abs(translation[i].time - time)
+    if (diff <= bestDiff) {
+      best = i
+      bestDiff = diff
+    }
+  }
+  return best >= 0 ? translation[best].text : null
+}

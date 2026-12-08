@@ -5,11 +5,16 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { LyricLine } from '../api/media'
 import { fetchLyrics } from '../api/media'
 import { LyricsSearchDialog } from './LyricsSearchDialog'
-import { lineEndTime, lineProgress } from './lyricsTiming'
+import { KaraokeText } from './KaraokeText'
+import { lineEndTime, lineProgress, translationAt } from './lyricsTiming'
+import { notifyLyricsChanged } from './lyricsEvents'
 
-// 组件入参：当前曲目相对路径、当前播放秒数、曲目总时长、点击同步歌词行时的跳转回调
+// 组件入参：当前曲目相对路径、标签歌名/歌手（用于歌词搜索预填）、
+// 当前播放秒数、曲目总时长、点击同步歌词行时的跳转回调
 interface LyricsProps {
   path: string
+  title?: string
+  artist?: string
   position: number
   onSeek: (sec: number) => void
   // 总时长用于末行的卡拉 OK 填充窗口；未知时按 0 处理
@@ -61,45 +66,10 @@ function activeLineIndex(lines: LyricLine[], position: number): number {
   return found
 }
 
-// 取与某行原文对应的翻译文本：
-//   - 行数一致时按行号对应（在线双语歌词通常逐行对齐）；
-//   - 行数不一致时按时间就近匹配（容差 1 秒），避免错位；
-//   - 无翻译或未匹配到时返回 null，展示时只渲染原文行。
-function translationAt(translation: LyricLine[], lines: LyricLine[], index: number): string | null {
-  if (translation.length === 0) return null
-  if (translation.length === lines.length) {
-    return translation[index]?.text ?? null
-  }
-  const time = lines[index].time
-  let best = -1
-  let bestDiff = 1
-  for (let i = 0; i < translation.length; i += 1) {
-    const diff = Math.abs(translation[i].time - time)
-    if (diff <= bestDiff) {
-      best = i
-      bestDiff = diff
-    }
-  }
-  return best >= 0 ? translation[best].text : null
-}
-
-// 卡拉 OK 逐字填充：按行内进度把文本拆成「已唱 / 未唱」两类字符；
-// 使用 Array.from 拆分，避免把 emoji 等代理对拆坏。
-function karaokeChars(text: string, fill: number) {
-  const chars = Array.from(text)
-  const sung = Math.round(chars.length * fill)
-  return chars.map((ch, index) => (
-    <span
-      key={index}
-      className={index < sung ? 'lyrics-char lyrics-char-sung' : 'lyrics-char'}
-    >
-      {ch}
-    </span>
-  ))
-}
+// 卡拉 OK 逐字填充由共享组件实现：播放页与桌面歌词使用同一套渲染逻辑
 
 // 歌词组件：随曲目切换重新请求歌词，随播放进度更新高亮行
-export function Lyrics({ path, position, onSeek, duration = 0 }: LyricsProps) {
+export function Lyrics({ path, title = '', artist = '', position, onSeek, duration = 0 }: LyricsProps) {
   // 已落定的展示状态，初始为加载中
   const [stored, setStored] = useState<LyricsState>({ path, kind: 'loading' })
   // 切歌后的首次渲染，stored 仍对应上一首：立即按加载态展示，避免闪现旧歌词
@@ -232,8 +202,14 @@ export function Lyrics({ path, position, onSeek, duration = 0 }: LyricsProps) {
   const dialog = dialogOpen ? (
     <LyricsSearchDialog
       song={path}
+      title={title}
+      artist={artist}
       onClose={() => { setDialogOpen(false) }}
-      onBound={() => { setReloadToken((n) => n + 1) }}
+      onBound={() => {
+        setReloadToken((n) => n + 1)
+        // 通知桌面歌词桥接：绑定后立即刷新，不用切换歌曲
+        notifyLyricsChanged()
+      }}
     />
   ) : null
 
@@ -304,6 +280,8 @@ export function Lyrics({ path, position, onSeek, duration = 0 }: LyricsProps) {
     <div className="lyrics-panel">
       {toolbar}
       <div className="lyrics-scroll" ref={scrollRef}>
+        {/* 首尾留白：使首行与末行也能居中，而非永远贴在容器边缘 */}
+        <div className="lyrics-spacer" aria-hidden="true" />
         {rows.map((line, index) => {
           const active = index === activeIndex
           // 两者模式：原文行下方追加对应翻译
@@ -320,17 +298,18 @@ export function Lyrics({ path, position, onSeek, duration = 0 }: LyricsProps) {
               onClick={() => onSeek(line.time)}
             >
               <span className="lyrics-line-text">
-                {active ? karaokeChars(line.text, karaokeFill) : line.text}
+                {active ? <KaraokeText text={line.text} fill={karaokeFill} /> : line.text}
               </span>
               {translated !== null && (
                 <span className="lyrics-translation">
                   {/* 两者模式：翻译行与原文使用同一填充比例 */}
-                  {active ? karaokeChars(translated, karaokeFill) : translated}
+                  {active ? <KaraokeText text={translated} fill={karaokeFill} /> : translated}
                 </span>
               )}
             </button>
           )
         })}
+        <div className="lyrics-spacer" aria-hidden="true" />
       </div>
       {dialog}
     </div>
