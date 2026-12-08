@@ -10,8 +10,8 @@ export interface Track {
   media: MediaInfo | null
 }
 
-// 播放模式：顺序播放 / 列表循环 / 随机播放
-export type PlayMode = 'ordered' | 'loop' | 'shuffle'
+// 播放模式：顺序播放 / 列表循环 / 单曲循环 / 随机播放
+export type PlayMode = 'ordered' | 'loop' | 'single' | 'shuffle'
 
 // 持久化快照形状：queue/index/mode/position 为播放状态，
 // revision 为服务端版本号（旧本地数据缺失时按 0 处理）
@@ -27,7 +27,7 @@ export interface PersistedState {
 export const PLAYER_STORAGE_KEY = 'mos:player'
 
 // 合法的播放模式集合：用于恢复时校验持久化内容
-const PLAY_MODES: PlayMode[] = ['ordered', 'loop', 'shuffle']
+const PLAY_MODES: PlayMode[] = ['ordered', 'loop', 'single', 'shuffle']
 
 // 空状态：解析失败、形状非法或下标越界时统一回退到该值
 export function emptyPlayerState(): PersistedState {

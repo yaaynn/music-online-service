@@ -161,6 +161,45 @@ describe('当前播放面板', () => {
     expect(screen.getByRole('button', { name: '清空队列' })).toBeDisabled()
   })
 
+  it('TestBatchSelectAndRemove', async () => {
+    const rp = renderPanel()
+    act(() => { rp.player.play([trackA, trackB, trackC], 0) })
+    act(() => { rp.player.toggleQueue() })
+    const user = userEvent.setup()
+    // 未选中时批量移除按钮禁用
+    expect(screen.getByRole('button', { name: '移除所选' })).toBeDisabled()
+    // 勾选当前曲 A 与末尾曲 C
+    await user.click(screen.getByRole('checkbox', { name: '选择 标题A' }))
+    await user.click(screen.getByRole('checkbox', { name: '选择 标题C' }))
+    expect(screen.getByRole('button', { name: '移除所选（2）' })).toBeEnabled()
+    await user.click(screen.getByRole('button', { name: '移除所选（2）' }))
+    // 当前曲被移除：自动续播原位置之后第一首保留曲目 B
+    expect(rp.player.queue.map((t) => t.path)).toEqual(['b.mp3'])
+    expect(rp.player.current).toBe(trackB)
+    expect(rp.player.playing).toBe(true)
+    // 队列结构变化后选择自动清空，按钮回到禁用
+    expect(screen.getByRole('checkbox', { name: '选择 标题B' })).not.toBeChecked()
+    expect(screen.getByRole('button', { name: '移除所选' })).toBeDisabled()
+  })
+
+  it('TestSelectAllAndSelectionResetOnQueueChange', async () => {
+    const rp = renderPanel()
+    act(() => { rp.player.play([trackA, trackB], 0) })
+    act(() => { rp.player.toggleQueue() })
+    const user = userEvent.setup()
+    // 全选：所有曲目复选框同时勾选
+    await user.click(screen.getByRole('checkbox', { name: '全选' }))
+    expect(screen.getByRole('checkbox', { name: '选择 标题A' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '选择 标题B' })).toBeChecked()
+    expect(screen.getByRole('button', { name: '移除所选（2）' })).toBeEnabled()
+    // 队列变化（换成新队列）后下标可能错位：选择必须清空
+    act(() => { rp.player.play([trackA, trackB, trackC], 0) })
+    expect(screen.getByRole('checkbox', { name: '选择 标题A' })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '选择 标题C' })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '全选' })).not.toBeChecked()
+    expect(screen.getByRole('button', { name: '移除所选' })).toBeDisabled()
+  })
+
   it('TestFocusOnCloseAndTrap', async () => {
     let latest: ReturnType<typeof usePlayer> | null = null
     function Probe() {

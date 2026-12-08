@@ -152,6 +152,35 @@ describe('播放器上下文', () => {
     expect(rp.player.current).toBe(trackA)
   })
 
+  it('TestSingleLoopManualNextPrev', () => {
+    // 单曲循环下手动切歌仍正常前进/后退，并在首尾循环
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA, trackB], 0) })
+    act(() => { rp.player.setMode('single') })
+    act(() => { rp.player.next() })
+    expect(rp.player.current).toBe(trackB)
+    act(() => { rp.player.next() }) // 队尾 → 队首
+    expect(rp.player.current).toBe(trackA)
+    act(() => { rp.player.prev() }) // 队首 → 队尾
+    expect(rp.player.current).toBe(trackB)
+  })
+
+  it('TestSingleLoopReplaysOnEnded', () => {
+    // 自然播完：单曲循环重播当前曲，而不是切到下一首
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play')
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA, trackB], 0) })
+    act(() => { rp.player.setMode('single') })
+    const audio = document.querySelector('audio')!
+    const callsBefore = playSpy.mock.calls.length
+
+    act(() => { audio.dispatchEvent(new Event('ended')) })
+    expect(rp.player.current).toBe(trackA)
+    // 重新走了一次播放流程，证明确实重播而不是停在结束态
+    expect(playSpy.mock.calls.length).toBe(callsBefore + 1)
+  })
+
+
   it('TestNextShuffle', () => {
     // 固定随机数：random()=0 → 随机下标 floor(0*2)=0，即队列第 0 首
     const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0)
@@ -163,6 +192,104 @@ describe('播放器上下文', () => {
     act(() => { rp.player.next() })
     expect(rp.player.current).toBe(trackA)
     randomSpy.mockRestore()
+  })
+
+  it('TestShufflePrevUsesHistory', () => {
+    // 随机 next 记录当前曲；prev 只按历史回退，不再随机
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.99)
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA, trackB, trackC], 0) })
+    act(() => { rp.player.setMode('shuffle') })
+    // 0.99 * 3 → 下标 2，即从 A 随机到 C
+    act(() => { rp.player.next() })
+    expect(rp.player.current).toBe(trackC)
+
+    randomSpy.mockClear()
+    act(() => { rp.player.prev() })
+    // 回到随机前正在播放的 A，且全程没有再次调用随机数
+    expect(rp.player.current).toBe(trackA)
+    expect(randomSpy).not.toHaveBeenCalled()
+
+    // 历史已空：再按上一曲保持当前曲，不退化为随机
+    act(() => { rp.player.prev() })
+    expect(rp.player.current).toBe(trackA)
+    expect(randomSpy).not.toHaveBeenCalled()
+    randomSpy.mockRestore()
+  })
+
+  it('TestShufflePrevWalksBackInOrder', () => {
+    // 连续随机两次后，prev 应按相反顺序逐首回退
+    const randomSpy = vi.spyOn(Math, 'random')
+      .mockReturnValueOnce(0.99) // 第 1 次：A → C
+      .mockReturnValueOnce(0.34) // 第 2 次：C → B
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA, trackB, trackC], 0) })
+    act(() => { rp.player.setMode('shuffle') })
+    act(() => { rp.player.next() })
+    expect(rp.player.current).toBe(trackC)
+    act(() => { rp.player.next() })
+    expect(rp.player.current).toBe(trackB)
+
+    act(() => { rp.player.prev() })
+    expect(rp.player.current).toBe(trackC)
+    act(() => { rp.player.prev() })
+    expect(rp.player.current).toBe(trackA)
+    randomSpy.mockRestore()
+  })
+
+  it('TestShufflePrevWithEmptyHistoryKeepsCurrent', () => {
+    // 从未随机切过歌：历史为空，上一曲不动作
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.99)
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA, trackB, trackC], 0) })
+    act(() => { rp.player.setMode('shuffle') })
+    act(() => { rp.player.prev() })
+    expect(rp.player.current).toBe(trackA)
+    expect(randomSpy).not.toHaveBeenCalled()
+    randomSpy.mockRestore()
+  })
+
+  it('TestShuffleHistoryClearedOnModeChange', () => {
+    // 切出随机模式后历史清空，再切回随机也不会退回旧曲目
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.99)
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA, trackB, trackC], 0) })
+    act(() => { rp.player.setMode('shuffle') })
+    act(() => { rp.player.next() })
+    expect(rp.player.current).toBe(trackC)
+
+    act(() => { rp.player.setMode('loop') })
+    act(() => { rp.player.setMode('shuffle') })
+    act(() => { rp.player.prev() })
+    expect(rp.player.current).toBe(trackC)
+    randomSpy.mockRestore()
+  })
+
+  it('TestShuffleHistorySkipsRemovedTracks', () => {
+    // 历史中的曲目被移出队列后，上一曲跳过它而不是换到错误位置
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.99)
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA, trackB, trackC], 0) })
+    act(() => { rp.player.setMode('shuffle') })
+    act(() => { rp.player.next() }) // A → C，历史记录 A
+    expect(rp.player.current).toBe(trackC)
+
+    act(() => { rp.player.removeAt(0) }) // 移出 A
+    act(() => { rp.player.prev() })
+    // 历史中的 A 已不在队列：保持当前曲 C
+    expect(rp.player.current).toBe(trackC)
+    randomSpy.mockRestore()
+  })
+
+  it('TestShuffleManualPickAddsHistory', () => {
+    // 同一队列内手动点歌也记入历史，上一曲可回到手动点歌前的那首
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA, trackB, trackC], 0) })
+    act(() => { rp.player.setMode('shuffle') })
+    act(() => { rp.player.play(rp.player.queue, 1) })
+    expect(rp.player.current).toBe(trackB)
+    act(() => { rp.player.prev() })
+    expect(rp.player.current).toBe(trackA)
   })
 
   it('TestToggle', () => {
@@ -461,6 +588,80 @@ describe('播放器队列持久化与移除', () => {
     // 满 1s 后写入窗口内的最新进度
     act(() => { vi.advanceTimersByTime(400) })
     expect(readSaved().position).toBe(7)
+  })
+})
+
+// 队列批量移除：removeMany 保持当前曲与音频源，
+// 当前曲被移除时自动续播原位置之后的保留曲目，否则回落新队尾
+describe('播放器队列批量移除', () => {
+  afterEach(() => {
+    // 恢复原型方法 spy，避免用例间串扰
+    vi.restoreAllMocks()
+  })
+
+  it('TestRemoveManyBeforeCurrentKeepsPlaying', () => {
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play')
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA, trackB, trackC], 2) })
+
+    // 移除当前曲之前的 A、B：只修正下标，不重新换源
+    act(() => { rp.player.removeMany([0, 1]) })
+    expect(rp.player.queue.map((t) => t.path)).toEqual(['c.mp3'])
+    expect(rp.player.current).toBe(trackC)
+    expect(rp.player.playing).toBe(true)
+    expect(playSpy).toHaveBeenCalledTimes(1)
+    expect(readSaved().index).toBe(0)
+  })
+
+  it('TestRemoveManyCurrentFallsBackToNextKept', () => {
+    const trackD: Track = { path: 'd.mp3', name: 'd.mp3', media: mediaOf('标题D', '歌手D') }
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA, trackB, trackC, trackD], 1) })
+
+    // 当前曲 B 与紧随其后的 C 一起移除：续播之后第一首保留曲目 D
+    act(() => { rp.player.removeMany([1, 2]) })
+    expect(rp.player.queue.map((t) => t.path)).toEqual(['a.mp3', 'd.mp3'])
+    expect(rp.player.current?.path).toBe('d.mp3')
+    expect(rp.player.playing).toBe(true)
+    expect(document.querySelector('audio')!.getAttribute('src')).toBe(streamUrl('d.mp3'))
+    expect(readSaved().index).toBe(1)
+  })
+
+  it('TestRemoveManyCurrentTailFallsBackToNewTail', () => {
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA, trackB, trackC], 2) })
+
+    // 当前曲 C 与前一曲 B 一起移除：后面没有保留曲目，回落到新队尾 A
+    act(() => { rp.player.removeMany([1, 2]) })
+    expect(rp.player.queue.map((t) => t.path)).toEqual(['a.mp3'])
+    expect(rp.player.current?.path).toBe('a.mp3')
+    expect(rp.player.playing).toBe(true)
+    expect(readSaved().index).toBe(0)
+  })
+
+  it('TestRemoveManyAllClearsQueue', () => {
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause')
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA, trackB], 0) })
+
+    // 全部移除等同清空：当前曲、播放态与持久化内容一并复位
+    act(() => { rp.player.removeMany([0, 1]) })
+    expect(rp.player.queue).toEqual([])
+    expect(rp.player.current).toBeNull()
+    expect(rp.player.playing).toBe(false)
+    expect(pauseSpy).toHaveBeenCalled()
+    expect(readSaved()).toMatchObject({ queue: [], index: -1, position: 0 })
+  })
+
+  it('TestRemoveManyIgnoresInvalidIndices', () => {
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA, trackB], 0) })
+
+    // 非整数、负数、越界下标均被过滤；全部非法时队列完全不变
+    act(() => { rp.player.removeMany([-1, 1.5, 9]) })
+    expect(rp.player.queue.map((t) => t.path)).toEqual(['a.mp3', 'b.mp3'])
+    expect(rp.player.current).toBe(trackA)
+    expect(rp.player.playing).toBe(true)
   })
 })
 

@@ -21,6 +21,7 @@ import (
 const (
 	ModeOrdered = "ordered" // 顺序播放
 	ModeLoop    = "loop"    // 列表循环
+	ModeSingle  = "single"  // 单曲循环
 	ModeShuffle = "shuffle" // 随机播放
 )
 

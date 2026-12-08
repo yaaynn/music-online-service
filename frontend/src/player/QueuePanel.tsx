@@ -1,16 +1,19 @@
 // 当前播放面板：右侧抽屉展示当前队列，支持切歌、移除单曲与清空队列；
 // 打开时锁定 Tab 焦点、支持 Esc 与遮罩关闭，关闭后把焦点还给打开前的元素
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { usePlayer } from './PlayerContext'
+import { Button } from '../components/Button'
 // 时间格式化改为共享实现（与底部播放条同一套 mm:ss 规则）
 import { formatTime } from './formatTime'
 
 export function QueuePanel() {
   const {
     queue, current, playing, duration, queueOpen,
-    closeQueue, play, removeAt, clearQueue,
+    closeQueue, play, removeAt, removeMany, clearQueue,
   } = usePlayer()
+  // 批量操作选中的队列下标；队列结构变化后由下方 effect 清空，避免下标错位
+  const [selected, setSelected] = useState<Set<number>>(() => new Set())
   // 抽屉容器引用：焦点陷阱需要在其内部查询可聚焦按钮
   const panelRef = useRef<HTMLElement | null>(null)
   // 关闭按钮引用：面板打开后焦点先落到这里
@@ -30,6 +33,12 @@ export function QueuePanel() {
     }
   }, [queueOpen])
 
+  // 队列结构变化（播放新队列、远端同步、移除）后清空选择：
+  // 选择按下标保存，队列一变下标就可能指向别的曲目
+  useEffect(() => {
+    setSelected(new Set())
+  }, [queue])
+
   // Esc 关闭：仅在面板打开时监听 document 的 keydown，关闭后立即移除监听
   useEffect(() => {
     if (!queueOpen) return
@@ -47,8 +56,11 @@ export function QueuePanel() {
     if (e.key !== 'Tab') return
     const panel = panelRef.current
     if (!panel) return
-    // 只统计可用按钮（队列为空时「清空队列」处于 disabled，需排除）
-    const focusables = Array.from(panel.querySelectorAll<HTMLElement>('button:not([disabled])'))
+    // 只统计可用控件：队列为空时「清空队列」等按钮处于 disabled，需排除；
+    // 批量选择复选框同样参与焦点循环，否则 Tab 会从复选框逃出抽屉
+    const focusables = Array.from(panel.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input[type="checkbox"]:not([disabled])',
+    ))
     if (focusables.length === 0) return
     const first = focusables[0]
     const last = focusables[focusables.length - 1]
@@ -80,6 +92,31 @@ export function QueuePanel() {
   // 同一曲目重复入队时以首个匹配项为准（当前曲一定来自队列实例）
   const currentIndex = current === null ? -1 : queue.indexOf(current)
 
+  // 全选状态：队列非空且所有下标都已选中
+  const allSelected = queue.length > 0 && selected.size === queue.length
+
+  // 切换单项选择
+  const toggleSelected = (i: number) => {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(i)) next.delete(i)
+      else next.add(i)
+      return next
+    })
+  }
+
+  // 全选 / 取消全选
+  const toggleAll = () => {
+    setSelected(allSelected ? new Set() : new Set(queue.map((_, i) => i)))
+  }
+
+  // 批量移除选中项：removeMany 负责处理当前曲被移除时的续播
+  const removeSelected = () => {
+    if (selected.size === 0) return
+    removeMany([...selected])
+    setSelected(new Set())
+  }
+
   return (
     <>
       {/* 遮罩：点击任意空白处关闭面板 */}
@@ -108,6 +145,27 @@ export function QueuePanel() {
         </div>
         {/* 统计：队列总曲目数 */}
         <p className="queue-count">共 {queue.length} 首</p>
+        {/* 批量操作栏：全选与移除所选；队列为空时不渲染 */}
+        {queue.length > 0 && (
+          <div className="queue-toolbar">
+            <label className="queue-select-all">
+              <input
+                type="checkbox"
+                checked={allSelected}
+                onChange={toggleAll}
+              />
+              全选
+            </label>
+            <Button
+              variant="danger-outline"
+              size="sm"
+              disabled={selected.size === 0}
+              onClick={removeSelected}
+            >
+              移除所选{selected.size > 0 ? `（${selected.size}）` : ''}
+            </Button>
+          </div>
+        )}
         {/* 队列为空时不渲染列表，仅展示空态文案 */}
         {queue.length === 0 ? (
           <p className="queue-empty">当前播放列表是空的</p>
@@ -124,12 +182,24 @@ export function QueuePanel() {
                   key={`${track.path}-${i}`}
                   className={`queue-item${i === currentIndex ? ' queue-item-current' : ''}`}
                 >
+                  {/* 批量选择：与主按钮同级，避免把复选框嵌进按钮 */}
+                  <input
+                    type="checkbox"
+                    className="queue-select"
+                    aria-label={`选择 ${title}`}
+                    checked={selected.has(i)}
+                    onChange={() => toggleSelected(i)}
+                  />
                   {/* 主按钮：点击从该曲开始播放整份队列 */}
                   <button
                     type="button"
                     className="queue-item-main"
                     aria-current={i === currentIndex ? 'true' : undefined}
-                    onClick={() => play(queue, i)}
+                    onClick={() => {
+                      // 播放同一队列不会改变 queue 引用，需要手动清空选择
+                      setSelected(new Set())
+                      play(queue, i)
+                    }}
                   >
                     {/* 序号：当前曲播放中显示 ▶，否则显示下标 +1 */}
                     <span className="queue-index">
@@ -146,7 +216,10 @@ export function QueuePanel() {
                     type="button"
                     className="queue-remove"
                     aria-label={`移除 ${title}`}
-                    onClick={() => removeAt(i)}
+                    onClick={() => {
+                      setSelected(new Set())
+                      removeAt(i)
+                    }}
                   >
                     移除
                   </button>

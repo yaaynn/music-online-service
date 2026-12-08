@@ -54,6 +54,8 @@ interface PlayerContextValue {
   dismissMissing(): void
   // 移除队列中指定下标的曲目（语义见实现处注释）
   removeAt(i: number): void
+  // 批量移除队列中指定下标的曲目（当前曲被移除时自动续播）
+  removeMany(indices: number[]): void
   // 文件改名/移动后让队列与提示中的路径跟随新位置（前缀规则与后端一致）
   relocatePaths(oldPath: string, newPath: string): void
   // 清空整个队列并停止播放
@@ -103,6 +105,19 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const attemptedPathRef = useRef<string | null>(null)
   // 正在探测的路径：同一路径的错误事件只发起一次 HEAD，避免重复请求
   const probingPathRef = useRef<string | null>(null)
+  // 随机播放历史栈：记录实际播放过的曲目路径（栈顶为上一首）。
+  // 仅服务于随机模式的「上一曲」回退，不写盘、不参与跨设备同步；
+  // 记录路径而不是下标，队列增删后仍能按路径找回对应曲目
+  const historyRef = useRef<string[]>([])
+  // play 的稳定依赖镜像：队列/模式/当前曲的最新值。
+  // play 若直接依赖这些状态，引用会随每次切歌变化，
+  // 导致以 play 为依赖的 effect（如播放页 Seeder）在切歌后重复执行并重置队列
+  const queueRef = useRef(queue)
+  queueRef.current = queue
+  const modeRef = useRef(mode)
+  modeRef.current = mode
+  const currentRef = useRef(current)
+  currentRef.current = current
 
   // audio 元素引用镜像：供不随渲染重建的回调（水合/跨端同步）读取，
   // 避免 audioEl 状态挂载导致这些 effect 重复执行
@@ -224,6 +239,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     remoteSignatureRef.current = remoteSig
     setQueue(remote.queue)
     setIndex(remote.index)
+    // 远端切到非随机模式时清空本地历史：旧历史不再适用于新的模式语义
+    if (remote.mode !== 'shuffle') historyRef.current = []
     setMode(remote.mode)
     if (persist) writePersistedState({ ...remote, revision: nextRevision })
 
@@ -302,10 +319,32 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     }
   }, [audioEl])
 
-  // 以完整队列播放，start 为起始下标
+  // 压入随机播放历史：只记录曲目路径；连续相同的曲目不入栈，
+  // 避免随机命中当前曲后「上一曲」原地不动
+  const pushHistory = useCallback((path: string) => {
+    const history = historyRef.current
+    if (history.length > 0 && history[history.length - 1] === path) return
+    history.push(path)
+  }, [])
+
+  // 以完整队列播放，start 为起始下标。
+  // 随机模式下：
+  //   - 同一队列内手动点歌：把当前曲记入历史，之后「上一曲」可回到刚才那首；
+  //   - 换一个队列（如从文件库重新播放）：清空历史，旧曲目已不在当前队列中。
+  // 依赖数组只保留稳定引用（镜像 ref），保证 play 不随切歌变化
   const play = useCallback((tracks: Track[], start: number) => {
+    const currentQueue = queueRef.current
+    const currentMode = modeRef.current
+    const currentTrack = currentRef.current
+    if (tracks === currentQueue) {
+      if (currentMode === 'shuffle' && currentTrack !== null && tracks[start]?.path !== currentTrack.path) {
+        pushHistory(currentTrack.path)
+      }
+    } else {
+      historyRef.current = []
+    }
     startAt(tracks, start)
-  }, [startAt])
+  }, [pushHistory, startAt])
 
   // 播放/暂停切换：交替调用元素桩对应的原生 play/pause
   const toggle = useCallback(() => {
@@ -341,13 +380,19 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     pushPosition(0)
   }, [audioEl, current, pushPosition])
 
-  // 下一曲：随机模式任意位置随机挑一首；循环模式队尾绕回队首；
+  // 下一曲：随机模式记录当前曲后随机挑一首；循环/单曲循环模式队尾绕回队首；
   // 顺序模式队尾不再前进、就地停止（current 不变、playing=false）
   const next = useCallback(() => {
     if (queue.length === 0) return
     if (mode === 'shuffle') {
-      startAt(queue, Math.floor(Math.random() * queue.length))
-    } else if (mode === 'loop') {
+      // 随机向下的目标；命中仍是当前曲时跳过入栈，
+      // 否则「上一曲」会先回到同一首、需要多按一次
+      const target = Math.floor(Math.random() * queue.length)
+      if (target !== index && current !== null) pushHistory(current.path)
+      startAt(queue, target)
+    } else if (mode === 'loop' || mode === 'single') {
+      // 单曲循环下手动下一首仍切歌，避免模式按钮看起来失效；
+      // 自动播完的重播逻辑在 ended 事件中单独处理
       startAt(queue, (index + 1) % queue.length)
     } else if (index < queue.length - 1) {
       startAt(queue, index + 1)
@@ -357,19 +402,38 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       audioEl?.pause()
       setPlaying(false)
     }
-  }, [queue, index, mode, startAt, audioEl])
+  }, [queue, index, mode, current, pushHistory, startAt, audioEl])
 
-  // 上一曲：与 next 对称；顺序模式队首不再后退
+  // 上一曲：随机模式只按历史回退；循环/单曲循环模式首尾循环；顺序模式队首不再后退
   const prev = useCallback(() => {
     if (queue.length === 0) return
     if (mode === 'shuffle') {
-      startAt(queue, Math.floor(Math.random() * queue.length))
-    } else if (mode === 'loop') {
+      // 从历史栈顶逐项回退：曲目可能已被删除/移出队列，
+      // 找不到就继续向前弹；历史为空时保持当前曲不动（不再随机）
+      while (historyRef.current.length > 0) {
+        const targetPath = historyRef.current.pop()
+        if (targetPath === undefined) break
+        const targetIndex = queue.findIndex((track) => track.path === targetPath)
+        if (targetIndex >= 0 && targetIndex !== index) {
+          startAt(queue, targetIndex)
+          return
+        }
+      }
+      return
+    }
+    if (mode === 'loop' || mode === 'single') {
       startAt(queue, (index - 1 + queue.length) % queue.length)
     } else if (index > 0) {
       startAt(queue, index - 1)
     }
   }, [queue, index, mode, startAt])
+
+  // 切换播放模式：离开随机模式时清空历史，
+  // 避免下次进入随机模式后「上一曲」退回到旧模式时期的曲目
+  const changeMode = useCallback((nextMode: PlayMode) => {
+    if (nextMode !== 'shuffle') historyRef.current = []
+    setMode(nextMode)
+  }, [])
 
   // 移除队列中指定下标的曲目（语义锁定）：
   // 下标非法 → 无操作；移除当前曲之前 → 下标前移、音频继续；移除当前曲之后 → 下标与播放不变；
@@ -400,6 +464,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       setPlayError(null)
       setMissingNotice(null)
       attemptedPathRef.current = null
+      // 队列已清空：历史中的曲目都不再可播放
+      historyRef.current = []
       return
     }
     // 剩余非空：从新队列的同位置起播（删队尾时回落到新队尾），自动播放下一首
@@ -418,7 +484,54 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     setMissingNotice(null)
     // 清空后不再有任何"当前尝试播放"的路径，未返回的错误探测结果全部作废
     attemptedPathRef.current = null
+    // 随机历史同样清空：所有曲目已不在队列中
+    historyRef.current = []
   }, [audioEl])
+
+  // 批量移除队列下标：先过滤非法下标，再一次性计算新队列。
+  // 当前曲未被移除时只修正下标、不打断播放；当前曲被移除时自动续播后面的第一首。
+  const removeMany = useCallback((indices: number[]) => {
+    const removeSet = new Set(
+      indices.filter((i) => Number.isInteger(i) && i >= 0 && i < queue.length),
+    )
+    if (removeSet.size === 0) return
+    const newQueue = queue.filter((_, i) => !removeSet.has(i))
+    // 全部移除等同清空
+    if (newQueue.length === 0) {
+      clearQueue()
+      return
+    }
+    // 当前曲未被移除（或本来就没有当前曲）：只修正下标
+    if (index < 0 || !removeSet.has(index)) {
+      let removedBefore = 0
+      if (index >= 0) {
+        for (const i of removeSet) {
+          if (i < index) removedBefore += 1
+        }
+      }
+      setQueue(newQueue)
+      setIndex(index < 0 ? -1 : index - removedBefore)
+      return
+    }
+    // 当前曲被移除：从原位置之后找第一首保留曲目，再换算到新队列下标
+    let candidate = -1
+    for (let i = index + 1; i < queue.length; i += 1) {
+      if (!removeSet.has(i)) {
+        candidate = i
+        break
+      }
+    }
+    // 后面没有保留曲目时回落到新队尾
+    if (candidate < 0) {
+      startAt(newQueue, newQueue.length - 1)
+      return
+    }
+    let removedBefore = 0
+    for (const i of removeSet) {
+      if (i < candidate) removedBefore += 1
+    }
+    startAt(newQueue, candidate - removedBefore)
+  }, [queue, index, clearQueue, startAt])
 
   // 文件改名/移动后让队列跟随新路径：
   // 与后端 RelocatePaths 同口径——命中 oldPath 本身或以 oldPath + "/" 开头的项，
@@ -440,6 +553,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     // 队列项只改写 path；name/标签属于加入时的展示快照，保持原样
     const nextQueue = queue.map((t) => ({ ...t, path: remap(t.path) }))
     setQueue(nextQueue)
+    // 历史栈中的路径同样迁移，否则文件移动后「上一曲」会按旧路径找不到曲目
+    historyRef.current = historyRef.current.map(remap)
 
     // 缺失/格式错误提示中的曲目同样跟随新路径，避免提示继续展示旧地址
     setMissingNotice((prev) => (prev === null ? null : { ...prev, path: remap(prev.path) }))
@@ -529,7 +644,14 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       setPosition(audioEl.currentTime)
       setDuration(Number.isFinite(audioEl.duration) ? audioEl.duration : 0)
     }
-    const handleEnded = () => { next() }
+    const handleEnded = () => {
+      // 单曲循环：自然播完重播当前曲；其余模式沿用 next 的推进规则
+      if (mode === 'single' && queue.length > 0 && index >= 0) {
+        startAt(queue, index)
+      } else {
+        next()
+      }
+    }
     const handleError = () => {
       // 先校验会话：媒体流 401 也会触发 error，若会话失效应走全局登录重定向，
       // 而不是误报"该格式无法在线播放"（ensureAuthorized 静默处理失败）
@@ -549,7 +671,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       audioEl.removeEventListener('ended', handleEnded)
       audioEl.removeEventListener('error', handleError)
     }
-  }, [audioEl, next, current, classifyPlaybackError])
+  }, [audioEl, next, current, classifyPlaybackError, mode, queue, index, startAt])
 
   // 队列/下标/模式变化：立即写入本地快照，并取消尚未执行的进度节流写入；
   // 水合结束后同时把整份快照推送服务端；远端采用的回声由 remoteSignatureRef 抑制
@@ -728,12 +850,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const value = useMemo<PlayerContextValue>(() => ({
     queue, current, playing, mode, position, duration, playError, missingNotice, queueOpen,
     audioElement: audioEl,
-    play, toggle, stop, next, prev, setMode, seek, setVolume, dismissError, dismissMissing,
-    removeAt, relocatePaths, clearQueue, toggleQueue, closeQueue,
+    play, toggle, stop, next, prev, setMode: changeMode, seek, setVolume, dismissError, dismissMissing,
+    removeAt, removeMany, relocatePaths, clearQueue, toggleQueue, closeQueue,
   }), [queue, current, playing, mode, position, duration, playError, missingNotice, queueOpen,
     audioEl,
-    play, toggle, stop, next, prev, setMode, seek, setVolume, dismissError, dismissMissing,
-    removeAt, relocatePaths, clearQueue, toggleQueue, closeQueue])
+    play, toggle, stop, next, prev, changeMode, seek, setVolume, dismissError, dismissMissing,
+    removeAt, removeMany, relocatePaths, clearQueue, toggleQueue, closeQueue])
 
   // 挂载 audio 元素：同时写入状态（驱动依赖它的 effect）与引用（供稳定回调读取）
   const attachAudio = useCallback((el: HTMLAudioElement | null) => {

@@ -143,6 +143,26 @@ func TestPutThenGetHTTP(t *testing.T) {
 	}
 }
 
+// TestPutSingleModeHTTP 验证单曲循环模式可以正常写入并读回。
+func TestPutSingleModeHTTP(t *testing.T) {
+	_, h := newTestServer(t, "alice")
+	put := doJSON(t, h, http.MethodPut, "/api/player", map[string]any{
+		"queue": []map[string]any{
+			{"path": "a.mp3", "name": "a.mp3", "media": nil},
+		},
+		"index":    0,
+		"mode":     ModeSingle,
+		"position": 0,
+	})
+	if put.Code != http.StatusOK {
+		t.Fatalf("写入状态码应为 200，实际: %d body=%s", put.Code, put.Body.String())
+	}
+	snap := decode[Snapshot](t, doJSON(t, h, http.MethodGet, "/api/player", nil))
+	if snap.Mode != ModeSingle {
+		t.Fatalf("模式应为 %q，实际: %q", ModeSingle, snap.Mode)
+	}
+}
+
 // TestPutInvalidHTTP 验证非法入参统一返回 400 与中文原因。
 func TestPutInvalidHTTP(t *testing.T) {
 	_, h := newTestServer(t, "alice")

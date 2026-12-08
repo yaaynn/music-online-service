@@ -120,9 +120,9 @@ func (h *handler) putPosition(w http.ResponseWriter, r *http.Request) {
 
 // validatePut 校验完整快照；合法返回空串，不合法返回中文原因。
 func validatePut(in PutInput) string {
-	// 模式必须是前端定义的三种之一
+	// 模式必须是前端定义的四种之一
 	switch in.Mode {
-	case ModeOrdered, ModeLoop, ModeShuffle:
+	case ModeOrdered, ModeLoop, ModeSingle, ModeShuffle:
 	default:
 		return "播放模式不合法"
 	}
