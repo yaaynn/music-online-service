@@ -13,4 +13,37 @@ contextBridge.exposeInMainWorld('mosDesktop', {
   toggleLyricsWindow: () => {
     ipcRenderer.send('lyrics:toggle-window')
   },
+  // 订阅歌词窗转发的播放控制命令（上一首/下一首/播放暂停）；
+  // 返回取消订阅函数，供桥接 hook 卸载时清理
+  onPlayerCommand: (callback) => {
+    if (typeof callback !== 'function') return () => {}
+    const listener = (_event, command) => { callback(command) }
+    ipcRenderer.on('player:command', listener)
+    return () => { ipcRenderer.removeListener('player:command', listener) }
+  },
+  // 查询桌面歌词窗当前是否可见：主窗口刷新后回填「词」按钮高亮
+  getLyricsWindowState: () => ipcRenderer.invoke('lyrics:get-window-state'),
+  // 订阅歌词窗显隐变化；返回取消订阅函数
+  onLyricsWindowState: (callback) => {
+    if (typeof callback !== 'function') return () => {}
+    const listener = (_event, visible) => { callback(visible === true) }
+    ipcRenderer.on('lyrics:window-state', listener)
+    return () => { ipcRenderer.removeListener('lyrics:window-state', listener) }
+  },
+  // 订阅歌词变更（桌面歌词搜索窗绑定/解绑后由主进程转发）
+  onLyricsChanged: (callback) => {
+    if (typeof callback !== 'function') return () => {}
+    const listener = () => { callback() }
+    ipcRenderer.on('lyrics:changed', listener)
+    return () => { ipcRenderer.removeListener('lyrics:changed', listener) }
+  },
+  // 读取客户端当前连接的服务器地址（设置页回填）
+  getServerUrl: () => ipcRenderer.invoke('server:get-url'),
+  // 保存服务器地址：主进程校验为纯 origin 后持久化并重载主窗口，
+  // 返回 { ok, url?, error? }；页面可能因重载收不到返回值，调用方先做乐观提示
+  setServerUrl: (url) => ipcRenderer.invoke('server:set-url', url),
+  // 恢复默认服务器地址 http://localhost:8080
+  resetServerUrl: () => ipcRenderer.invoke('server:reset-url'),
+  // 测试地址是否可访问：只探测、不保存，返回 { ok, message }
+  testServerUrl: (url) => ipcRenderer.invoke('server:test-url', url),
 })

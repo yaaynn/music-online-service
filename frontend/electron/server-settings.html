@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- 本地恢复页：不加载任何外部资源，只允许内联样式与脚本 -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+    />
+    <title>服务器地址</title>
+    <style>
+      /* 与主界面保持同一套浅色配色，避免本地窗口看起来像另一个应用 */
+      :root {
+        --color-bg: #f4f6f9;
+        --color-surface: #ffffff;
+        --color-text: #2b2f36;
+        --color-text-muted: #8a9099;
+        --color-primary: #3d6fe0;
+        --color-primary-hover: #3360c4;
+        --color-danger: #d94848;
+        --color-border: #e3e6eb;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        padding: 20px 22px;
+        background: var(--color-bg);
+        color: var(--color-text);
+        font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+        font-size: 13px;
+        user-select: none;
+      }
+
+      h1 {
+        margin: 0 0 6px;
+        font-size: 15px;
+        font-weight: 600;
+      }
+
+      .hint {
+        margin: 0 0 14px;
+        color: var(--color-text-muted);
+        line-height: 1.5;
+      }
+
+      label {
+        display: block;
+        margin-bottom: 6px;
+        color: var(--color-text-muted);
+      }
+
+      input {
+        width: 100%;
+        height: 34px;
+        padding: 0 10px;
+        border: 1px solid var(--color-border);
+        border-radius: 6px;
+        background: var(--color-surface);
+        color: var(--color-text);
+        font: inherit;
+        user-select: text;
+      }
+
+      input:focus {
+        outline: none;
+        border-color: var(--color-primary);
+      }
+
+      .status {
+        min-height: 18px;
+        margin: 8px 0 0;
+        font-size: 12px;
+        line-height: 1.5;
+      }
+
+      .status.error {
+        color: var(--color-danger);
+      }
+
+      .status.ok {
+        color: var(--color-primary);
+      }
+
+      .actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 16px;
+      }
+
+      button {
+        height: 32px;
+        padding: 0 16px;
+        border: 1px solid var(--color-border);
+        border-radius: 6px;
+        background: var(--color-surface);
+        color: var(--color-text);
+        font: inherit;
+        cursor: pointer;
+      }
+
+      button:hover {
+        border-color: var(--color-primary);
+        color: var(--color-primary);
+      }
+
+      button.primary {
+        border-color: var(--color-primary);
+        background: var(--color-primary);
+        color: #ffffff;
+      }
+
+      button.primary:hover {
+        border-color: var(--color-primary-hover);
+        background: var(--color-primary-hover);
+        color: #ffffff;
+      }
+
+      .spacer {
+        flex: 1;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>服务器地址</h1>
+    <p class="hint">
+      客户端只负责显示，音乐服务由后端提供。地址填错时主窗口会打不开，
+      可从菜单「服务器 → 服务器地址…」或托盘菜单再次回到这里修改。
+    </p>
+
+    <label for="address">服务器地址（http/https，不能带路径）</label>
+    <input id="address" type="text" spellcheck="false" placeholder="http://192.168.1.10:8080" />
+
+    <!-- 保存结果与校验错误统一显示在这里，aria-live 便于读屏软件播报 -->
+    <p id="status" class="status" role="status" aria-live="polite"></p>
+
+    <div class="actions">
+      <button id="test" type="button">测试连接</button>
+      <button id="reset" type="button">恢复默认</button>
+      <span class="spacer"></span>
+      <button id="close" type="button">关闭</button>
+      <button id="save" class="primary" type="button">保存并连接</button>
+    </div>
+
+    <script>
+      // 恢复窗桥接由 server-settings-preload.cjs 注入；缺失时只禁用交互，避免页面报错
+      const api = window.mosServerSettings
+      const input = document.getElementById('address')
+      const status = document.getElementById('status')
+      const saveButton = document.getElementById('save')
+      const testButton = document.getElementById('test')
+      const resetButton = document.getElementById('reset')
+      const closeButton = document.getElementById('close')
+
+      // 更新状态文案：kind 为 'ok' | 'error' | ''（普通提示）
+      function setStatus(message, kind) {
+        status.textContent = message
+        status.className = kind ? `status ${kind}` : 'status'
+      }
+
+      // 回填当前地址：窗口创建后立即读取一次
+      async function loadCurrent() {
+        if (!api) {
+          setStatus('桌面桥接不可用，无法读取服务器地址', 'error')
+          return
+        }
+        try {
+          const current = await api.getServerUrl()
+          input.value = typeof current === 'string' ? current : ''
+        } catch {
+          setStatus('读取服务器地址失败', 'error')
+        }
+      }
+
+      // 保存地址：成功时主窗口会重载到新地址，本窗口保持打开以便再次修改
+      async function save() {
+        if (!api) return
+        const value = input.value.trim()
+        if (value === '') {
+          setStatus('请输入服务器地址', 'error')
+          input.focus()
+          return
+        }
+        saveButton.disabled = true
+        setStatus('正在保存并连接…')
+        try {
+          const result = await api.setServerUrl(value)
+          if (result && result.ok) {
+            // 使用主进程归一化后的地址回填，让用户看到最终生效值
+            input.value = result.url || value
+            setStatus('已保存，主窗口正在连接新地址', 'ok')
+          } else {
+            setStatus((result && result.error) || '保存失败，请检查地址格式', 'error')
+          }
+        } catch {
+          setStatus('保存失败，请重试', 'error')
+        } finally {
+          saveButton.disabled = false
+        }
+      }
+
+      // 测试连接：只探测输入地址，不保存、不影响当前连接；
+      // 成功与否都只更新提示，保存按钮始终可用
+      async function test() {
+        if (!api) return
+        const value = input.value.trim()
+        if (value === '') {
+          setStatus('请输入服务器地址', 'error')
+          input.focus()
+          return
+        }
+        testButton.disabled = true
+        setStatus('正在测试连接…')
+        try {
+          const result = await api.testServerUrl(value)
+          if (result && result.ok) {
+            setStatus(result.message || '连接成功', 'ok')
+          } else {
+            setStatus((result && result.message) || '无法连接', 'error')
+          }
+        } catch {
+          setStatus('测试连接失败，请重试', 'error')
+        } finally {
+          testButton.disabled = false
+        }
+      }
+
+      // 恢复默认：与保存共用同一套主进程校验，成功后同样重载主窗口
+      async function reset() {
+        if (!api) return
+        resetButton.disabled = true
+        setStatus('正在恢复默认地址…')
+        try {
+          const result = await api.resetServerUrl()
+          if (result && result.ok) {
+            input.value = result.url || 'http://localhost:8080'
+            setStatus('已恢复默认地址，主窗口正在连接', 'ok')
+          } else {
+            setStatus((result && result.error) || '恢复默认地址失败', 'error')
+          }
+        } catch {
+          setStatus('恢复默认地址失败，请重试', 'error')
+        } finally {
+          resetButton.disabled = false
+        }
+      }
+
+      saveButton.addEventListener('click', save)
+      testButton.addEventListener('click', test)
+      resetButton.addEventListener('click', reset)
+      closeButton.addEventListener('click', () => { api?.closeSettings() })
+      // 输入变化后旧结果已失效，清空提示避免误导
+      input.addEventListener('input', () => { setStatus('') })
+      // 输入框内回车直接测试，符合「先确认可达再保存」的使用顺序
+      input.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') test()
+        if (event.key === 'Escape') api?.closeSettings()
+      })
+
+      loadCurrent()
+    </script>
+  </body>
+</html>

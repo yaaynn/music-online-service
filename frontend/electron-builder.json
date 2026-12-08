@@ -3,18 +3,21 @@
   "appId": "com.yaaynn.music-online-service",
   "productName": "家庭云音乐",
   "directories": {
-    "output": "release"
+    "output": "release",
+    "buildResources": "build"
   },
   "files": [
     "electron/**/*",
     "package.json"
   ],
   "mac": {
+    "icon": "build/icon.icns",
     "target": [
       "dmg"
     ]
   },
   "win": {
+    "icon": "build/icon.ico",
     "target": [
       {
         "target": "nsis",
