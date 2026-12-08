@@ -1,0 +1,37 @@
+# 家庭云音乐服务 - Docker 部署配置样例
+# 使用方法：复制为 deploy/config.toml 后按需修改；该文件会被挂载到容器的 /config/config.toml。
+# 注意：容器内路径必须是绝对路径，且与 docker-compose.yml 的卷挂载保持一致。
+
+# HTTP 服务监听地址：容器内固定监听 8080，宿主机端口由 compose 映射
+listen = ":8080"
+
+# 文件存储目录（唯一可写根：上传与新建/重命名/移动/删除仅在此目录内生效）
+storage_dir = "/storage"
+
+# 缓存目录（标签/封面缓存，可随时删除重建）
+cache_dir = "/cache"
+
+# SQLite 数据库文件路径：同目录会生成 jwt_secret
+db_path = "/data/users.db"
+
+# 访问令牌有效期（小时）：默认 30 天
+access_ttl_hours = 720
+
+# 刷新令牌有效期（小时）：默认 60 天；每次刷新会同时轮换并续期两个令牌
+refresh_ttl_hours = 1440
+
+# 上传会话空闲有效期（小时）：超过该时长没有写入分片的上传会被清理
+upload_ttl_hours = 24
+
+# JWT 签名密钥（留空则首次启动自动生成到 /data/jwt_secret）
+jwt_secret = ""
+
+# 只读库（可选，可配置多个）：每个库以 name 挂载为文件树的顶层目录，
+# 支持浏览/播放/下载，但不接受上传与任何修改操作。
+# 路径需在 docker-compose.yml 中额外挂载（只读），例如：
+#   volumes:
+#     - /mnt/music:/libraries/music:ro
+#
+# [[libraries]]
+# name = "音乐库"
+# path = "/libraries/music"

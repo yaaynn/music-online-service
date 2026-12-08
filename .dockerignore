@@ -1,0 +1,36 @@
+# 构建上下文排除规则：只保留编译所需源码，避免把依赖、数据与密钥送进 Docker daemon。
+# 构建上下文为仓库根目录（见 deploy/docker-compose.yml 的 context: ..）。
+
+# 版本控制与本地文档
+.git
+.docs
+.screenshots
+.superpowers
+
+# 前端本地依赖与 Electron 打包产物（Docker 内会重新安装依赖并构建 Web 前端）
+frontend/node_modules
+frontend/release
+frontend/build
+
+# 前端构建产物：镜像内由 Node 阶段生成后再复制给 Go 阶段，
+# 避免把本机架构/时间点的旧产物带入
+web/dist
+
+# Go 编译产物
+bin
+
+# 运行时数据（可能很大，且属于用户数据，绝不能打进镜像）
+data
+storage
+cache
+deploy/data
+deploy/storage
+deploy/cache
+
+# 本地配置与密钥（config.toml 含 jwt_secret，且 docker 部署使用独立配置）
+config.toml
+deploy/config.toml
+
+# 杂项
+.DS_Store
+*.log
