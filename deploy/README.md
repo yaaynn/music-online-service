@@ -338,3 +338,21 @@ docker compose logs --tail=100 music-server
 - `config.toml` 与 `data/jwt_secret` 不要提交到版本库或发给他人；
 - 只读库使用 `:ro` 挂载，避免服务端误写；
 - 不需要在线歌词的机器开启「离线模式」，减少对外请求。
+
+---
+
+## 7. 树莓派一键部署脚本（可选）
+
+适用于 64 位 Raspberry Pi OS，脚本位于部署包的 `deploy/deploy.sh`，需与 `docker-compose.yml` 位于同一目录：
+
+```bash
+cd music-online-service-<版本>/deploy
+chmod +x deploy.sh          # 若解压后权限丢失
+./deploy.sh                 # 首次部署或升级
+./deploy.sh adduser         # 创建/重置登录用户
+./deploy.sh status          # 查看容器与健康状态
+./deploy.sh logs            # 跟踪日志
+./deploy.sh backup          # 停机备份配置与数据
+```
+
+脚本会检查 Docker 与 Compose、保留已有的 `config.toml`、创建数据目录并在需要时用 `sudo` 修正属主；构建完成后等待健康检查通过并打印访问地址。只读音乐库仍需先编辑 `config.toml` 与 `docker-compose.yml`（见 2.6 节）。
