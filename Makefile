@@ -4,7 +4,8 @@
 #   make test        —— 运行全部 Go 单元测试
 #   make web         —— 安装前端依赖并构建 Web 前端（产物 web/dist）
 #   make build-linux —— 构建前端并交叉编译 Linux x86-64 二进制
-#   make package     —— 生成可直接上传服务器的发布压缩包
+#   make package     —— 生成 amd64 二进制发布压缩包
+#   make release     —— 生成 Docker 源码包与 amd64/arm64/armv7 二进制包（含校验和）
 #   make clean       —— 清理编译产物
 #
 # 说明：SQLite 驱动为 modernc.org/sqlite（纯 Go 实现），
@@ -26,7 +27,7 @@ PKG_DIR := bin/package/$(PKG_NAME)
 PKG_TAR := bin/$(PKG_NAME).tar.gz
 
 # 声明伪目标：不与同名文件冲突
-.PHONY: test web build-linux package clean
+.PHONY: test web build-linux package release clean
 
 # 运行全部单元测试（./... 覆盖 cmd 与 internal 所有包）
 test:
@@ -52,6 +53,11 @@ package: build-linux
 	cp deploy/README.md $(PKG_DIR)/DEPLOY.md
 	tar -czf $(PKG_TAR) -C bin/package $(PKG_NAME)
 	@echo "发布包已生成：$(PKG_TAR)"
+
+# 生成完整发布产物：Docker 源码包 + 三架构二进制包 + sha256sums.txt
+# 具体逻辑在脚本中，CI 与本地共用同一实现，避免两套打包流程出现差异
+release:
+	./scripts/package-release.sh
 
 # 清理编译产物目录
 clean:

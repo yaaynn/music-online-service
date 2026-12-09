@@ -9,6 +9,38 @@
 
 ---
 
+## 0. 从 Release 下载部署包（推荐）
+
+在仓库的 Releases 页面下载所需压缩包，先校验完整性：
+
+```bash
+sha256sum -c sha256sums.txt
+```
+
+| 产物 | 适用场景 |
+| --- | --- |
+| `*-docker-src.tar.gz` | 已安装 Docker，在服务器上现场构建镜像（任意 CPU 架构） |
+| `*-linux-amd64.tar.gz` | Intel / AMD 的 x86_64 服务器，不使用 Docker |
+| `*-linux-arm64.tar.gz` | ARM64 服务器（鲲鹏、昇腾、64 位树莓派等），不使用 Docker |
+| `*-linux-armv7.tar.gz` | 32 位 ARM 设备（老款树莓派等），不使用 Docker |
+
+### 0.1 Docker 源码包
+
+1. 解压：`tar -xzf music-online-service-<版本>-docker-src.tar.gz`
+2. 进入 `music-online-service-<版本>/deploy`
+3. 按第 2.2 节准备 `config.toml` 与 `data/`、`storage/`、`cache/`
+4. 构建并启动：`docker compose up -d --build`
+5. 按第 2.4 节创建登录用户
+
+> 首次构建会下载基础镜像并编译前端/后端，耗时较长；升级时重新下载源码包后再次 `docker compose up -d --build` 即可。
+> 32 位 ARM（armv7）能否用 Docker 源码包构建，取决于 `node` / `golang` 基础镜像是否提供 armv7 变体；若不支持，请改用 `linux-armv7` 二进制包。
+
+### 0.2 二进制包
+
+压缩包内包含 `music-server`、`config.example.toml`、`music.service.example` 与 `DEPLOY.md`，按第 3 节安装即可。
+
+---
+
 ## 1. 架构与产物
 
 - Web 前端构建后通过 `go:embed` 打进后端，最终**只有一个服务端二进制**；

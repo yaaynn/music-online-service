@@ -1,0 +1,158 @@
+# 发布工作流（Gitea Actions）
+#
+# 触发方式：
+#   1) 推送 v* 标签：自动测试、打包并创建/更新对应的 Gitea Release；
+#   2) 手动运行：填写已存在的标签（如 v0.1.0）。
+#
+# 发布物（见 scripts/package-release.sh）：
+#   - music-online-service-<ver>-docker-src.tar.gz      源码 + deploy，用户自行 docker compose 构建
+#   - music-online-service-<ver>-linux-amd64.tar.gz     二进制包（Intel/AMD）
+#   - music-online-service-<ver>-linux-arm64.tar.gz     二进制包（ARM64/鲲鹏/昇腾）
+#   - music-online-service-<ver>-linux-armv7.tar.gz     二进制包（32 位 ARM）
+#   - sha256sums.txt                                    全部压缩包的校验和
+#
+# 前置条件：
+#   - Gitea 已配置 act_runner，且存在下方 runs-on 使用的 ubuntu-latest 标签；
+#   - 仓库 Secrets 中配置 GITEA_TOKEN（需要仓库写权限，用于创建 Release 与上传资产）；
+#   - act_runner 的执行镜像需包含 git、curl、jq，并能访问 GitHub（用于拉取 actions/*）。
+
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要发布的标签（例如 v0.1.0，需已存在）'
+        required: true
+        type: string
+
+jobs:
+  # 发布前先跑完整测试，任一失败都不产物、不发版
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          # 手动触发时按输入标签检出；标签推送时使用当前 ref
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: 安装 Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.8.1
+
+      - name: 后端测试
+        run: go test ./...
+
+      - name: 前端依赖
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+
+      - name: 前端类型检查与测试
+        working-directory: frontend
+        run: pnpm exec tsc --noEmit && pnpm vitest run
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: 安装 Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.8.1
+
+      - name: 解析发布标签
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+
+      - name: 生成发布产物
+        run: VERSION="$TAG" ./scripts/package-release.sh
+
+      - name: 创建或更新 Gitea Release 并上传资产
+        env:
+          GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
+          # Gitea 与 GitHub 的 API 路径不同，这里直接拼出仓库级 API 前缀
+          GITEA_API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          # jq 用于解析接口返回；缺失时直接失败，避免静默上传不完整
+          command -v jq >/dev/null 2>&1 || { echo "runner 镜像需要 jq" >&2; exit 1; }
+
+          # 发布说明：固定包含各产物用途与校验方式
+          BODY="## ${TAG}
+
+          - Docker 源码包：解压后在 deploy 目录执行 docker compose up -d --build
+          - 二进制包：amd64 / arm64 / armv7，安装步骤见包内 DEPLOY.md
+          - 校验：sha256sum -c sha256sums.txt"
+
+          # 已存在同标签 Release 时复用，保证手动重跑可以覆盖资产
+          RELEASE_ID=$(curl -fsS -H "Authorization: token ${GITEA_TOKEN}" \
+            "${GITEA_API}/releases/tags/${TAG}" 2>/dev/null \
+            | jq -r '.id // empty' || true)
+
+          if [ -z "${RELEASE_ID}" ]; then
+            RELEASE_ID=$(curl -fsS -X POST \
+              -H "Authorization: token ${GITEA_TOKEN}" \
+              -H 'Content-Type: application/json' \
+              -d "$(jq -n --arg tag "$TAG" --arg name "$TAG" --arg body "$BODY" \
+                '{tag_name: $tag, name: $name, body: $body}')" \
+              "${GITEA_API}/releases" | jq -r '.id')
+          fi
+
+          # 删除同名旧资产：Gitea 不允许同 Release 下重名附件
+          EXISTING=$(curl -fsS -H "Authorization: token ${GITEA_TOKEN}" \
+            "${GITEA_API}/releases/${RELEASE_ID}/assets")
+          for FILE in bin/release/*.tar.gz bin/release/sha256sums.txt; do
+            NAME=$(basename "$FILE")
+            ASSET_ID=$(echo "$EXISTING" \
+              | jq -r --arg n "$NAME" '.[] | select(.name == $n) | .id' | head -n1)
+            if [ -n "${ASSET_ID}" ] && [ "${ASSET_ID}" != "null" ]; then
+              curl -fsS -X DELETE -H "Authorization: token ${GITEA_TOKEN}" \
+                "${GITEA_API}/releases/${RELEASE_ID}/assets/${ASSET_ID}"
+            fi
+          done
+
+          # 上传全部产物与校验和
+          for FILE in bin/release/*.tar.gz bin/release/sha256sums.txt; do
+            NAME=$(basename "$FILE")
+            curl -fsS -X POST -H "Authorization: token ${GITEA_TOKEN}" \
+              -H 'Content-Type: application/octet-stream' \
+              --data-binary @"$FILE" \
+              "${GITEA_API}/releases/${RELEASE_ID}/assets?name=${NAME}"
+          done
