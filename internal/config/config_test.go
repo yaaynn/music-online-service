@@ -49,6 +49,13 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.UploadTTLHours != 24 {
 		t.Errorf("UploadTTLHours 默认值应为 24，实际: %d", cfg.UploadTTLHours)
 	}
+	// 插件目录与插件数据目录分离：代码只读、数据可写
+	if cfg.PluginsDir != "./plugins" {
+		t.Errorf("PluginsDir 默认值应为 \"./plugins\"，实际: %q", cfg.PluginsDir)
+	}
+	if cfg.PluginDataDir != "./data/plugins" {
+		t.Errorf("PluginDataDir 默认值应为 \"./data/plugins\"，实际: %q", cfg.PluginDataDir)
+	}
 }
 
 // TestLoadGeneratesSecret 验证：jwt_secret 为空时自动生成 64 位 hex 密钥，

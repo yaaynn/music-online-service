@@ -67,6 +67,11 @@ mkdir -p "$OUT_DIR"
 echo "==> 构建 Web 前端"
 (cd frontend && pnpm install --frozen-lockfile && pnpm build)
 
+# 插件 WASM 只需构建一次：产物 plugins/*/plugin.wasm 会复制进每个架构包，
+# 服务器端无需安装 Go 即可运行插件
+echo "==> 构建插件 WASM"
+scripts/build-plugins.sh
+
 # 按架构编译二进制并组装运行时 Docker 包
 build_package() {
   local arch="$1" goarch goarm
@@ -96,6 +101,8 @@ build_package() {
   cp deploy/runtime/.dockerignore "${stage}/"
   cp deploy/runtime/DEPLOY.md "${stage}/DEPLOY.md"
   cp deploy/deploy.sh "${stage}/deploy.sh"
+  # 插件：清单、WASM 与自定义页面，运行时以只读方式挂载到 /plugins
+  cp -R plugins "${stage}/plugins"
   chmod 755 "${stage}/deploy.sh" "${stage}/music-server"
 
   # 7z 会保留 Unix 可执行权限，解压后可直接运行 deploy.sh

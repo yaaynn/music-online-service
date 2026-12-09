@@ -7,8 +7,13 @@ export default defineConfig({
   // React 插件：负责 JSX 转换与开发期快速刷新
   plugins: [react()],
   server: {
-    // 开发期把 /api 请求转发到本地后端，前端代码一律使用相对路径 /api/...
-    proxy: { '/api': 'http://localhost:8080' },
+    // 开发期把 /api 与插件页面请求转发到本地后端，前端代码一律使用相对路径
+    proxy: {
+      '/api': 'http://localhost:8080',
+      // 插件页面由后端从 plugins 目录直接托管，开发期同样需要代理，
+      // 否则会被 Vite 的 SPA 回退吞掉而返回 index.html
+      '/plugin-ui': 'http://localhost:8080',
+    },
   },
   build: {
     // 产物输出到后端 go:embed 的静态目录，构建后由后端二进制直接同源托管

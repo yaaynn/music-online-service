@@ -42,6 +42,8 @@ function Sidebar({ user, logout }: SidebarProps) {
         <NavLink to="/trash" className="sidebar-link">回收站</NavLink>
         {/* 标签修复工具入口：修复老 CD 拷贝文件的乱码标签 */}
         <NavLink to="/tools/tagfix" className="sidebar-link">标签修复</NavLink>
+        {/* 插件入口：管理 WASM 插件与打开插件自定义页面 */}
+        <NavLink to="/plugins" className="sidebar-link">插件</NavLink>
         {/* 全屏播放页入口：有当前曲目时在链接内追加曲名指示 */}
         <NavLink to="/playing" className="sidebar-link">
           正在播放

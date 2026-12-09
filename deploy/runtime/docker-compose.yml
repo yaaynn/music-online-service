@@ -20,8 +20,10 @@ services:
       - ./config.toml:/config/config.toml:ro
       # HTTPS 证书与私钥，由 deploy.sh 首次部署时生成
       - ./certs:/certs:ro
-      # 运行数据：SQLite 数据库与 jwt_secret
+      # 运行数据：SQLite 数据库、jwt_secret 与插件数据（/data/plugins）
       - ./data:/data
+      # 插件代码：只读挂载，避免容器内进程改写插件清单或 WASM
+      - ./plugins:/plugins:ro
       # 唯一可写文件根：上传、重命名、移动、回收站
       - ./storage:/storage
       # 标签/封面缓存：可随时删除重建

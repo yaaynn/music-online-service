@@ -9,6 +9,8 @@ import { FavoritesPage } from './collection/FavoritesPage'
 import { FilesPage } from './files/FilesPage'
 import { TrashPage } from './trash/TrashPage'
 import { TagFixPage } from './tagfix/TagFixPage'
+import { PluginsPage } from './plugins/PluginsPage'
+import { PluginPage } from './plugins/PluginPage'
 import { PlayingPage } from './player/PlayingPage'
 import { DesktopLyricsPage } from './player/DesktopLyricsPage'
 import { DesktopLyricsSearchPage } from './player/DesktopLyricsSearchPage'
@@ -44,6 +46,10 @@ export default function App() {
           <Route path="/trash/*" element={<TrashPage />} />
           {/* 标签修复工具页：扫描乱码标签、人工抉择后输出副本或原地改写 */}
           <Route path="/tools/tagfix" element={<TagFixPage />} />
+          {/* 插件列表页：启停、配置、日志与动作入口 */}
+          <Route path="/plugins" element={<PluginsPage />} />
+          {/* 插件自定义页面：sandbox iframe + postMessage 桥接 */}
+          <Route path="/plugins/:id" element={<PluginPage />} />
           {/* 全屏播放页：展示当前曲目、歌词与控制，路径保持精确 /playing */}
           <Route path="/playing" element={<PlayingPage />} />
           {/* 应用设置页：离线模式、自动加载歌词等运行时开关 */}

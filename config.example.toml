@@ -24,6 +24,12 @@ cache_dir = "./cache"
 # SQLite 数据库文件路径
 db_path = "./data/users.db"
 
+# 插件目录（只读）：存放 plugin.toml、WASM 模块与插件页面
+plugins_dir = "./plugins"
+
+# 插件数据目录（可写）：每个插件的下载缓存与配置状态
+plugin_data_dir = "./data/plugins"
+
 # 访问令牌有效期（小时）：默认 30 天
 access_ttl_hours = 720
 

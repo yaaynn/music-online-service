@@ -70,9 +70,10 @@ chmod +x deploy.sh
 | --- | --- | --- |
 | `config.toml` | `/config/config.toml` | 配置，首次部署自动生成 |
 | `certs/` | `/certs` | HTTPS 证书与私钥，**不要外传** |
-| `data/` | `/data` | SQLite 数据库与 `jwt_secret`，**必须备份** |
+| `data/` | `/data` | SQLite 数据库、`jwt_secret` 与插件数据，**必须备份** |
 | `storage/` | `/storage` | 上传文件与回收站，**必须备份** |
 | `cache/` | `/cache` | 标签/封面缓存，可删除重建 |
+| `plugins/` | `/plugins` | 插件清单、WASM 与页面，只读挂载 |
 
 这些目录都在解压目录内。停止或删除容器不会丢数据，只有手动删除目录才会。
 
@@ -152,9 +153,19 @@ path = "/libraries/music"
 
 只读库支持浏览、播放和下载，不接受上传或修改；`:ro` 挂载可避免服务端误写。
 
+### 5.6 插件
+
+发布包自带 `plugins/` 目录（只读挂载到容器的 `/plugins`），内置一个默认停用的示例下载器。
+
+- 在网页侧栏进入「插件」，确认来源可信后手动启用
+- 插件在独立 WASM 沙箱中运行，只能使用清单声明的 `http`（下载代理）与 `import`（导入存储）能力
+- 网络访问由 `allowed_hosts` 白名单约束；下载文件先落在 `data/plugins/<插件id>/`，再由主程序校验后导入
+- 停用插件立即生效；插件代码更新后重启容器即可重新加载
+- 自行安装插件：把插件目录（含 `plugin.toml`、`plugin.wasm`）放入 `plugins/`，重启服务
+
 ## 6. 备份与恢复
 
-菜单「8. 备份数据」会自动停机、打包 `config.toml`、`data/`、`storage/`，然后恢复服务，生成 `backup-日期-时间.tar.gz`。
+菜单「8. 备份数据」会自动停机、打包 `config.toml`、`data/`、`storage/`、`plugins/`，然后恢复服务，生成 `backup-日期-时间.tar.gz`。
 
 手动备份：
 

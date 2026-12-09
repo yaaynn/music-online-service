@@ -223,7 +223,8 @@ EOF
 
 # 创建运行目录；容器内用户 UID/GID 为 10001，属主不一致时用 sudo 修正
 ensure_dirs() {
-  mkdir -p data storage cache
+  # plugins 存放只读插件代码（发布包自带），不需要容器用户写权限
+  mkdir -p data storage cache plugins
 
   local need_chown=0 dir
   for dir in data storage cache; do
@@ -426,7 +427,8 @@ do_backup() {
   info "停止服务以保证数据一致"
   $COMPOSE stop music-server >/dev/null 2>&1 || true
 
-  tar -czf "$name" "$CONFIG_FILE" data storage || rc=$?
+  # 插件代码也纳入备份：恢复后无需重新安装插件
+  tar -czf "$name" "$CONFIG_FILE" data storage plugins || rc=$?
 
   info "重新启动服务"
   $COMPOSE start music-server >/dev/null 2>&1 || true

@@ -4554,3 +4554,394 @@ a.tree-name:hover {
   cursor: default;
 }
 
+
+/* ===== 插件列表页 ===== */
+.plugins-page {
+  width: 100%;
+  max-width: 980px;
+}
+
+.plugins-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.plugins-header h1 {
+  margin: 0 0 4px;
+  font-size: 22px;
+}
+
+.plugins-header p {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+
+.plugins-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.plugins-empty {
+  padding: 24px 0;
+  color: var(--color-text-muted);
+}
+
+.plugin-card {
+  padding: 18px 20px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-surface);
+}
+
+.plugin-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.plugin-card-title {
+  min-width: 0;
+}
+
+.plugin-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.plugin-title-row h2 {
+  margin: 0;
+  font-size: 17px;
+}
+
+.plugin-version {
+  flex: none;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.plugin-desc {
+  margin: 6px 0 0;
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+
+.plugin-toggle {
+  flex: none;
+  padding-top: 2px;
+}
+
+.plugin-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 4px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.plugin-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(61, 111, 224, 0.1);
+  color: var(--color-primary);
+  font-size: 12px;
+}
+
+.plugin-badge--muted {
+  background: var(--color-bg);
+  color: var(--color-text-muted);
+}
+
+.plugin-section {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--color-border);
+}
+
+.plugin-section h3 {
+  margin: 0 0 10px;
+  font-size: 14px;
+}
+
+.plugin-config-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.plugin-config-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plugin-config-label {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.plugin-config-input {
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-bg);
+  color: var(--color-text);
+}
+
+.plugin-config-input:focus {
+  outline: none;
+  border-color: var(--color-primary);
+}
+
+.plugin-config-desc {
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.plugin-config-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.plugin-notice {
+  color: var(--color-primary);
+  font-size: 12px;
+}
+
+.plugin-error {
+  margin: 12px 0 0;
+  color: var(--color-danger);
+  font-size: 13px;
+}
+
+.plugin-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--color-border);
+}
+
+.plugin-open-link {
+  margin-right: auto;
+  color: var(--color-primary);
+  font-size: 13px;
+  text-decoration: none;
+}
+
+.plugin-open-link:hover {
+  text-decoration: underline;
+}
+
+.plugin-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.plugin-action-details {
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+
+.plugin-action-details summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.plugin-action {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.plugin-action-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.plugin-action-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.plugin-action-id {
+  color: var(--color-text-muted);
+  font: 12px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.plugin-action-desc {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.plugin-action-input {
+  width: 100%;
+  min-height: 64px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  resize: vertical;
+}
+
+.plugin-action-input:focus {
+  outline: none;
+  border-color: var(--color-primary);
+}
+
+.plugin-action-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.plugin-action-error {
+  color: var(--color-danger);
+  font-size: 12px;
+}
+
+.plugin-action-result {
+  max-height: 220px;
+  margin: 0;
+  padding: 10px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--color-bg);
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.plugin-logs {
+  max-height: 260px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--color-bg);
+}
+
+.plugin-logs-empty {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.plugin-log {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 3px 0;
+  font-size: 12px;
+}
+
+.plugin-log-level {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--color-border);
+  font-size: 10px;
+  text-transform: uppercase;
+}
+
+.plugin-log-level--warn {
+  background: #fff4e5;
+  color: #a15c00;
+}
+
+.plugin-log-level--error {
+  background: #fdecec;
+  color: var(--color-danger);
+}
+
+.plugin-log-time {
+  flex: none;
+  color: var(--color-text-muted);
+}
+
+.plugin-log-message {
+  word-break: break-all;
+}
+
+/* ===== 插件自定义页面（sandbox iframe） ===== */
+.plugin-page {
+  height: calc(100vh - 40px - var(--player-height));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.plugin-page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.plugin-back {
+  color: var(--color-text-muted);
+  font-size: 13px;
+  text-decoration: none;
+}
+
+.plugin-back:hover {
+  color: var(--color-primary);
+}
+
+.plugin-page-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.plugin-page-title h1 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.plugin-page-actions {
+  margin-left: auto;
+}
+
+.plugin-warning {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #fff8e6;
+  color: #8a5a00;
+  font-size: 13px;
+}
+
+.plugin-frame {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-surface);
+}
+
+.plugin-no-ui {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: auto;
+}
