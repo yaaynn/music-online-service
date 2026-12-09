@@ -60,11 +60,8 @@ RUN mkdir -p /config /data /storage /cache /libraries \
     && chown -R music:music /data /storage /cache /libraries
 
 USER music
-EXPOSE 8080
-
-# 健康检查：根路径返回 SPA 首页（200）即视为服务可用
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD wget -q -O /dev/null http://127.0.0.1:8080/ || exit 1
+# 监听端口由配置决定，镜像不声明固定 EXPOSE；
+# 健康检查由 docker-compose.yml 使用同一个 MUSIC_PORT 发起 HTTPS 请求。
 
 ENTRYPOINT ["/app/music-server"]
 # 默认读取挂载进来的配置；docker compose run 传参可覆盖（如 -adduser）

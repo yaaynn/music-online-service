@@ -1,0 +1,38 @@
+# 家庭云音乐服务 · 运行时部署
+# 使用发布包内已编译好的 music-server，构建镜像时只复制二进制，不编译源码。
+# 首次部署请在解压后的目录执行 ./deploy.sh，按菜单操作。
+# 端口来自 .env 的 MUSIC_PORT：deploy.sh 会从 config.toml 同步，不要单独修改这里。
+
+services:
+  music-server:
+    build:
+      # 构建上下文就是发布包根目录（含 music-server、Dockerfile、.dockerignore）
+      context: .
+      dockerfile: Dockerfile
+    image: music-online-service:local
+    container_name: music-online-service
+    restart: unless-stopped
+    ports:
+      # 只暴露一个 HTTPS 端口；改动 config.toml 的 listen 后，脚本会同步 .env 并重建容器
+      - "${MUSIC_PORT}:${MUSIC_PORT}"
+    volumes:
+      # 配置文件只读挂载；修改后重启容器生效
+      - ./config.toml:/config/config.toml:ro
+      # HTTPS 证书与私钥，由 deploy.sh 首次部署时生成
+      - ./certs:/certs:ro
+      # 运行数据：SQLite 数据库与 jwt_secret
+      - ./data:/data
+      # 唯一可写文件根：上传、重命名、移动、回收站
+      - ./storage:/storage
+      # 标签/封面缓存：可随时删除重建
+      - ./cache:/cache
+      # 只读库示例：宿主机目录只读挂进容器，再在 config.toml 中配置 [[libraries]]
+      # - /mnt/music:/libraries/music:ro
+    healthcheck:
+      # 自签名证书不受容器内信任，健康检查跳过证书校验；
+      # 端口与 config.toml 的 listen 保持一致
+      test: ["CMD-SHELL", "wget -q --no-check-certificate -O /dev/null https://127.0.0.1:${MUSIC_PORT}/ || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

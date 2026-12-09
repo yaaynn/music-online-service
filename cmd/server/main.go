@@ -241,8 +241,15 @@ func run(configPath string) error {
 		return fmt.Errorf("注册 ogg MIME 类型: %w", err)
 	}
 
+	// 配置了证书与私钥时只启动 HTTPS：同一端口不再同时提供明文 HTTP，
+	// 防止令牌与音频流被局域网抓包后复用。
+	if cfg.TLSCert != "" {
+		fmt.Printf("服务已启动，HTTPS 监听 %s\n", cfg.Listen)
+		return http.ListenAndServeTLS(cfg.Listen, cfg.TLSCert, cfg.TLSKey, mux)
+	}
+
 	// 阻塞监听；进程被信号终止时由运行时直接回收，defer 的 store.Close 兜底执行
-	fmt.Printf("服务已启动，监听 %s\n", cfg.Listen)
+	fmt.Printf("服务已启动，HTTP 监听 %s\n", cfg.Listen)
 	return http.ListenAndServe(cfg.Listen, mux)
 }
 

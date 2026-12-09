@@ -19,5 +19,9 @@ frontend/release/
 # AI 文档目录（设计/计划等，按用户偏好排除版本控制）
 .docs/
 
+# 部署目录运行时生成的文件（证书与端口映射，不入库）
+deploy/certs/
+deploy/.env
+
 # macOS 系统生成文件
 .DS_Store

@@ -1,9 +1,10 @@
 # 家庭云音乐服务 · 部署指南
 
-本文档覆盖两种服务端部署方式：
+本文档覆盖三种服务端部署方式：
 
-- **Docker Compose（推荐）**：适合有 Docker 的 Linux 服务器或 NAS，升级、迁移都最省事；
-- **二进制 + systemd**：适合没有 Docker、希望直接跑单个静态二进制的机器。
+- **Docker 运行时包（推荐）**：解压后执行 `deploy.sh` 菜单，使用预编译二进制，无需在服务器上编译；
+- **从源码构建**：适合开发者，使用仓库内 `deploy/` 的 Dockerfile 与 Compose 现场构建；
+- **二进制直接运行**：不使用 Docker 时，直接运行包内 `music-server`。
 
 桌面客户端（Electron）只负责连接服务端，不包含后端；安装后填写服务器地址即可。
 
@@ -11,7 +12,9 @@
 
 ## 0. 从 Release 下载部署包（推荐）
 
-在仓库的 Releases 页面下载所需压缩包，先校验完整性：
+每个压缩包都是**预编译运行时包**：内含对应架构的 `music-server`（Web 前端已嵌入）、配置样例、`Dockerfile`、`docker-compose.yml` 与菜单式 `deploy.sh`。解压即可部署，不需要在服务器上安装 Go、Node 或编译源码。
+
+先校验完整性：
 
 ```bash
 sha256sum -c sha256sums.txt
@@ -19,32 +22,34 @@ sha256sum -c sha256sums.txt
 
 | 产物 | 适用场景 |
 | --- | --- |
-| `*-docker-src.tar.gz` | 已安装 Docker，在服务器上现场构建镜像（任意 CPU 架构） |
-| `*-linux-amd64.tar.gz` | Intel / AMD 的 x86_64 服务器，不使用 Docker |
-| `*-linux-arm64.tar.gz` | ARM64 服务器（鲲鹏、昇腾、64 位树莓派等），不使用 Docker |
-| `*-linux-armv7.tar.gz` | 32 位 ARM 设备（老款树莓派等），不使用 Docker |
+| `*-linux-amd64.7z` | Intel / AMD x86_64 服务器 |
+| `*-linux-arm64.7z` | ARM64 设备（64 位树莓派、鲲鹏、昇腾等） |
+| `*-linux-armv7.7z` | 32 位 ARM 设备（老款树莓派等） |
 
-### 0.1 Docker 源码包
+### 0.1 解压与部署
 
-1. 解压：`tar -xzf music-online-service-<版本>-docker-src.tar.gz`
-2. 进入 `music-online-service-<版本>/deploy`
-3. 按第 2.2 节准备 `config.toml` 与 `data/`、`storage/`、`cache/`
-4. 构建并启动：`docker compose up -d --build`
-5. 按第 2.4 节创建登录用户
+树莓派 / Debian / Ubuntu 先安装 7z：
 
-> 首次构建会下载基础镜像并编译前端/后端，耗时较长；升级时重新下载源码包后再次 `docker compose up -d --build` 即可。
-> 32 位 ARM（armv7）能否用 Docker 源码包构建，取决于 `node` / `golang` 基础镜像是否提供 armv7 变体；若不支持，请改用 `linux-armv7` 二进制包。
+```bash
+sudo apt install -y p7zip-full
+```
 
-### 0.2 二进制包
+```bash
+7z x music-online-service-<版本>-linux-arm64.7z
+cd music-online-service-<版本>-linux-arm64
+./deploy.sh
+```
 
-压缩包内包含 `music-server`、`config.example.toml`、`music.service.example` 与 `DEPLOY.md`，按第 3 节安装即可。
+菜单选择「1. 部署 / 升级服务」，健康检查通过后再选择「7. 创建 / 重置用户」。
+
+> 如果 `deploy.sh` 解压后没有执行权限（例如在 Windows 上解压后上传），执行一次 `chmod +x deploy.sh`。
 
 ---
 
 ## 1. 架构与产物
 
 - Web 前端构建后通过 `go:embed` 打进后端，最终**只有一个服务端二进制**；
-- 服务端同时提供 `/api/*` 接口与 SPA 页面，浏览器直接访问 `http://<服务器>:8080`；
+- 服务端同时提供 `/api/*` 接口与 SPA 页面，默认以 HTTPS 在单一端口上访问；首次部署脚本会随机选择空闲端口并持久化到 `config.toml`；
 - 运行期数据分三类：
   - `data/`：SQLite 用户库与 `jwt_secret`（**必须备份**）；
   - `storage/`：唯一可写文件根，上传/重命名/移动/回收站都在这里（**必须备份**）；
@@ -55,48 +60,62 @@ sha256sum -c sha256sums.txt
 
 ## 2. Docker Compose 部署（推荐）
 
+> 使用 Release 运行时包时请直接看第 0 节；本节面向从源码构建的开发者。
+
 ### 2.1 前置要求
 
 - Linux 服务器（x86-64 / arm64 均可），已安装 Docker Engine 与 Compose v2；
-- 宿主机端口 `8080` 可用（被占用时可改 `docker-compose.yml` 的端口映射）；
+- `openssl` 可用（用于生成自签名 HTTPS 证书）；
 - 仓库代码已放到服务器上（`git clone` 或上传整个项目目录）。
 
-### 2.2 准备目录与配置
+### 2.2 准备目录、证书与端口
 
 以下命令均在仓库的 `deploy/` 目录执行：
 
 ```bash
 cd deploy
-
-# 1. 生成配置文件（按需修改，尤其只读库路径）
-cp config.docker.toml.example config.toml
-
-# 2. 创建运行数据目录
-mkdir -p data storage cache
-
-# 3. Linux 宿主机上把目录交给容器内的 music 用户（UID/GID 10001）
-#    否则上传、重命名、删除会报 permission denied
-sudo chown -R 10001:10001 data storage cache
+./deploy.sh
 ```
 
-> macOS / Windows 的 Docker Desktop 一般会自动处理属主映射；如果日志里出现权限错误，仍按上面的方式调整。
+菜单选择「1. 部署 / 升级服务」，脚本会自动完成：
 
-### 2.3 启动服务
+1. 从 `config.docker.toml.example` 生成 `config.toml`，并随机选择一个空闲端口写入 `listen`；
+2. 生成自签名 HTTPS 证书到 `certs/`；
+3. 把端口同步到 `.env`，创建并授权 `data/`、`storage/`、`cache/`；
+4. 构建并后台启动，等待健康检查通过。
+
+如需先修改只读库路径，可以在首次部署前手动复制配置：
 
 ```bash
-# 构建镜像并后台启动（首次会下载 Node/Go 基础镜像并编译，耗时较长）
+cp config.docker.toml.example config.toml
+# 按需修改 config.toml，然后执行 ./deploy.sh，已存在的配置不会被覆盖
+```
+
+> macOS / Windows 的 Docker Desktop 一般会自动处理属主映射；如果日志里出现权限错误，按脚本提示调整。
+
+### 2.3 启动与查看状态
+
+```bash
+./deploy.sh                 # 菜单 1：部署 / 升级；菜单 5：查看状态；菜单 6：查看日志
+```
+
+对应的底层命令（需要脚本已经生成 `.env` 与证书）：
+
+```bash
 docker compose up -d --build
-
-# 查看状态：STATUS 列出现 healthy 即正常
 docker compose ps
-
-# 跟踪日志（Ctrl+C 退出，不会停止服务）
 docker compose logs -f music-server
 ```
 
 ### 2.4 创建登录用户
 
-服务端不提供网页注册，首个用户通过命令行创建（会提示输入两遍口令）：
+服务端不提供网页注册，首个用户通过菜单创建（会提示输入两遍口令）：
+
+```bash
+./deploy.sh                 # 菜单 7：创建 / 重置用户
+```
+
+等价的底层命令：
 
 ```bash
 docker compose run --rm music-server -config /config/config.toml -adduser alice
@@ -106,9 +125,10 @@ docker compose run --rm music-server -config /config/config.toml -adduser alice
 
 ### 2.5 验证
 
-1. 浏览器打开 `http://<服务器IP>:8080`，用刚创建的用户登录；
-2. 确认可以浏览、播放、上传；
-3. 桌面客户端中打开「设置 → 服务器地址」，填写 `http://<服务器IP>:8080`：
+1. 在菜单「5. 查看运行状态」中记下访问地址，例如 `https://192.168.1.20:38472`；
+2. 首次访问浏览器会提示证书不受信任，按第 5.2 节信任 `certs/cert.pem`；
+3. 用刚创建的用户登录，确认可以浏览、播放、上传；
+4. 桌面客户端中打开「设置 → 服务器地址」，填写同一个 `https://<IP>:<端口>`：
    - 先点「测试连接」，应提示「连接成功」；
    - 再点「保存并连接」，客户端会自动重连；
    - 地址填错导致打不开时，可从应用菜单「服务器 → 服务器地址…」或托盘菜单重新设置。
@@ -146,11 +166,10 @@ docker compose run --rm music-server -config /config/config.toml -adduser alice
 # 升级前先备份（见 2.8）
 cd deploy
 git pull                     # 或重新上传项目目录
-docker compose up -d --build
-docker compose ps            # 确认状态为 healthy
+./deploy.sh                  # 菜单 1：部署 / 升级服务
 ```
 
-数据都在 `deploy/data`、`deploy/storage` 与 `config.toml` 中，重建容器不会丢失。
+数据都在 `deploy/data`、`deploy/storage`、`deploy/certs` 与 `config.toml` 中，重建容器不会丢失。
 
 ### 2.8 备份与恢复
 
@@ -166,9 +185,13 @@ docker compose start music-server
 - `cache/` 不需要备份，删除后会自动重建；
 - 恢复：停服务 → 解压覆盖 `config.toml`、`data`、`storage` → 重新启动。
 
-### 2.9 可选：反向代理与 HTTPS
+### 2.9 可选：使用域名与受信任证书
 
-服务端默认只监听 HTTP。需要域名/HTTPS 时，可在前面放 Nginx，示例：
+默认部署已使用脚本签发的自签名证书。如果希望通过域名访问并避免手动信任证书，可在前面放 Nginx，由 Nginx 终止 TLS：
+
+1. 编辑 `deploy/config.toml`，注释或删除 `tls_cert` 与 `tls_key`，让后端恢复 HTTP（仅在容器网络或本机回环内使用）；
+2. 在 `docker-compose.yml` 中把端口映射改为只绑定本机：`"127.0.0.1:<端口>:<端口>"`；
+3. Nginx 示例：
 
 ```nginx
 server {
@@ -180,7 +203,7 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/music.example.com/privkey.pem;
 
     location / {
-        proxy_pass http://127.0.0.1:8080;
+        proxy_pass http://127.0.0.1:<端口>;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         # 上传是分片请求，预留足够大
@@ -193,81 +216,62 @@ server {
 
 ---
 
-## 3. 二进制 + systemd 部署
+## 3. 不使用 Docker 直接运行二进制
 
-### 3.1 生成发布包
+运行时包里的 `music-server` 是静态二进制，也可以不经过 Docker 直接运行；需要开机自启时，可自行用 systemd 包装启动命令。
 
-在开发机的仓库根目录执行：
-
-```bash
-make package
-# 产物：bin/music-online-service-<版本>-linux-amd64.tar.gz
-```
-
-压缩包内包含：
-
-- `music-server`：已嵌入 Web 前端的静态二进制；
-- `config.example.toml`：配置样例；
-- `music.service.example`：systemd 单元样例；
-- `DEPLOY.md`：本文档。
-
-### 3.2 上传并安装
-
-以下第 1 步在开发机执行，其余在服务器执行：
+### 3.1 解压与配置
 
 ```bash
-# 开发机：上传发布包
-scp bin/music-online-service-*-linux-amd64.tar.gz user@服务器IP:~/
+7z x music-online-service-<版本>-linux-amd64.7z
+cd music-online-service-<版本>-linux-amd64
+cp config.toml.example config.toml
 ```
 
-```bash
-# 服务器：解压并安装
-tar -xzf ~/music-online-service-*-linux-amd64.tar.gz
-cd ~/music-online-service-*-linux-amd64
-
-# 创建专用低权限用户与目录
-sudo useradd -r -s /usr/sbin/nologin music
-sudo mkdir -p /opt/music-server /etc/music
-sudo chown -R music:music /opt/music-server
-
-# 安装二进制与配置
-sudo install -m 755 music-server /opt/music-server/music-server
-sudo cp config.example.toml /etc/music/config.toml
-sudo nano /etc/music/config.toml
-```
-
-`config.toml` 建议使用绝对路径：
+把 `config.toml` 中的容器路径改为本机绝对路径，并配置证书：
 
 ```toml
-listen = ":8080"
+listen = ":8443"
+tls_cert = "/opt/music-server/certs/cert.pem"
+tls_key = "/opt/music-server/certs/key.pem"
 storage_dir = "/opt/music-server/storage"
 cache_dir = "/opt/music-server/cache"
 db_path = "/opt/music-server/data/users.db"
 ```
 
-### 3.3 创建用户并启动
+生成自签名证书（SAN 按实际 IP/主机名修改）：
 
 ```bash
-# 创建首个登录用户
-sudo -u music /opt/music-server/music-server -config /etc/music/config.toml -adduser alice
-
-# 安装并启用 systemd 单元
-sudo cp music.service.example /etc/systemd/system/music.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now music
-sudo systemctl status music      # active (running)
-journalctl -u music -f           # 跟踪日志
+mkdir -p certs
+openssl req -x509 -nodes -newkey rsa:2048 -sha256 -days 3650 \
+  -keyout certs/key.pem -out certs/cert.pem \
+  -subj "/CN=music-online-service" \
+  -addext "subjectAltName=DNS:localhost,IP:127.0.0.1,IP:<服务器IP>"
+chmod 600 certs/key.pem
 ```
 
-### 3.4 迁入存量文件（可选）
+### 3.2 创建用户并启动
+
+```bash
+sudo mkdir -p /opt/music-server/{data,storage,cache,certs}
+sudo chown -R "$(id -u):$(id -g)" /opt/music-server
+cp certs/cert.pem certs/key.pem /opt/music-server/certs/
+
+# 首次创建登录用户（按提示输入两遍密码）
+./music-server -config config.toml -adduser alice
+
+# 前台启动
+./music-server -config config.toml
+```
+
+### 3.3 迁入存量文件（可选）
 
 ```bash
 rsync -av --progress /path/to/旧文件目录/ user@服务器IP:/opt/music-server/storage/
-# rsync 以普通用户执行时属主不是 music，必须回改，否则无法写入
-sudo chown -R music:music /opt/music-server/storage
+sudo chown -R "$(id -u):$(id -g)" /opt/music-server/storage
 ```
 
-浏览器访问 `http://<服务器IP>:8080` 验证即可。
+首次访问前需在客户端信任 `cert.pem`，然后用 `https://<服务器IP>:8443` 访问。
 
 ---
 
@@ -275,7 +279,9 @@ sudo chown -R music:music /opt/music-server/storage
 
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `listen` | `:8080` | HTTP 监听地址；Docker 内固定 `:8080`，由 compose 映射宿主机端口 |
+| `listen` | `:8080` | 监听地址；只监听一个端口，配置 TLS 后该端口即 HTTPS。发布包首次部署会写入随机端口 |
+| `tls_cert` | 空 | HTTPS 证书路径；与 `tls_key` 同时配置时启用 HTTPS |
+| `tls_key` | 空 | HTTPS 私钥路径；与 `tls_cert` 必须成对配置 |
 | `storage_dir` | `./storage` | 唯一可写根；上传/改名/移动/回收站都在此目录内 |
 | `cache_dir` | `./cache` | 标签与封面缓存，可删除重建 |
 | `db_path` | `./data/users.db` | SQLite 路径；同目录会生成 `jwt_secret` |
@@ -294,18 +300,19 @@ sudo chown -R music:music /opt/music-server/storage
 宿主机目录属主不是容器用户。Docker 方式执行：
 
 ```bash
-sudo chown -R 10001:10001 deploy/data deploy/storage deploy/cache
+# 在解压后的发布包根目录执行
+sudo chown -R 10001:10001 data storage cache
 ```
 
-systemd 方式执行：
+直接运行二进制时执行：
 
 ```bash
-sudo chown -R music:music /opt/music-server/storage
+sudo chown -R "$(id -u):$(id -g)" /opt/music-server/storage
 ```
 
-**端口 8080 被占用**
+**端口被占用**
 
-修改 `deploy/docker-compose.yml` 的映射，例如 `"18080:8080"`，然后 `docker compose up -d`；客户端地址相应改成 `http://<IP>:18080`。
+修改 `config.toml` 的 `listen`（例如改成 `":18080"`），然后在发布包目录执行 `./deploy.sh`，选择「4. 重启服务」；脚本会同步端口映射。不要只改 `docker-compose.yml`。
 
 **容器状态 unhealthy**
 
@@ -313,7 +320,7 @@ sudo chown -R music:music /opt/music-server/storage
 docker compose logs --tail=100 music-server
 ```
 
-常见原因：`config.toml` 不存在（Docker 会把缺失的 bind mount 建成目录）、配置路径写错、数据目录无权限。
+常见原因：`config.toml` 不存在（Docker 会把缺失的 bind mount 建成目录）、证书文件不可读、配置路径写错、数据目录无权限。
 
 **在线歌词搜索失败**
 
@@ -327,32 +334,29 @@ docker compose logs --tail=100 music-server
 
 **浏览器能打开但无法登录**
 
-用户尚未创建，按 2.4 / 3.3 创建用户；忘记密码可重新执行 `-adduser`（同名用户会覆盖密码）。
+用户尚未创建，按菜单「7. 创建 / 重置用户」或 2.4 节创建；忘记密码可重新创建（同名用户会覆盖密码）。
 
 ---
 
 ## 6. 安全建议
 
-- 不要把服务直接暴露到公网；需要外网访问时使用 HTTPS 反向代理；
+- 不要把服务直接暴露到公网；外网访问使用 VPN 或带受信任证书的反向代理；
 - 使用强口令，并定期备份 `data/` 与 `storage/`；
-- `config.toml` 与 `data/jwt_secret` 不要提交到版本库或发给他人；
+- `config.toml`、`certs/key.pem` 与 `data/jwt_secret` 不要提交到版本库或发给他人；
 - 只读库使用 `:ro` 挂载，避免服务端误写；
 - 不需要在线歌词的机器开启「离线模式」，减少对外请求。
 
 ---
 
-## 7. 树莓派一键部署脚本（可选）
+## 7. 菜单式部署与运维脚本
 
-适用于 64 位 Raspberry Pi OS，脚本位于部署包的 `deploy/deploy.sh`，需与 `docker-compose.yml` 位于同一目录：
+运行时包根目录的 `deploy.sh` 采用菜单操作，解压后直接执行：
 
 ```bash
-cd music-online-service-<版本>/deploy
-chmod +x deploy.sh          # 若解压后权限丢失
-./deploy.sh                 # 首次部署或升级
-./deploy.sh adduser         # 创建/重置登录用户
-./deploy.sh status          # 查看容器与健康状态
-./deploy.sh logs            # 跟踪日志
-./deploy.sh backup          # 停机备份配置与数据
+cd music-online-service-<版本>-linux-arm64
+./deploy.sh
 ```
 
-脚本会检查 Docker 与 Compose、保留已有的 `config.toml`、创建数据目录并在需要时用 `sudo` 修正属主；构建完成后等待健康检查通过并打印访问地址。只读音乐库仍需先编辑 `config.toml` 与 `docker-compose.yml`（见 2.6 节）。
+菜单包含：部署 / 升级、启动、停止、重启、查看状态、查看日志、创建 / 重置用户、备份数据、退出。
+
+脚本会自动生成 `config.toml`、创建数据目录并在需要时用 `sudo` 修正属主；只读音乐库仍需先编辑 `config.toml` 与 `docker-compose.yml`（见 2.6 节）。如果解压后没有执行权限，先执行 `chmod +x deploy.sh`。

@@ -1,15 +1,21 @@
 #!/usr/bin/env bash
-# 生成发布产物：
-#   1) Docker 源码包：含仓库源码与 deploy/，用户在服务器上执行 docker compose up -d --build；
-#   2) 二进制包：linux/amd64、linux/arm64、linux/armv7，各自的首页前端已通过 go:embed 打入；
-#   3) sha256sums.txt：所有压缩包的校验和。
+# 生成发布产物：面向预编译二进制的 Docker 运行时包。
+#
+# 每个架构包内含：
+#   music-server            已嵌入 Web 前端的静态二进制（对应架构）
+#   config.toml.example     容器路径的配置样例
+#   Dockerfile              运行时镜像：只复制二进制，不编译源码
+#   docker-compose.yml      端口、配置与数据目录映射
+#   .dockerignore           避免把数据目录发给 Docker 守护进程
+#   deploy.sh               菜单式部署与运维脚本
+#   DEPLOY.md               本包部署说明
 #
 # 用法：
 #   scripts/package-release.sh
 #   VERSION=v0.1.0 scripts/package-release.sh
 #   ALLOW_DIRTY=1 scripts/package-release.sh   # 仅本地试跑：允许工作区有未提交改动
 #
-# 依赖：go、node、pnpm、git、tar、sha256sum 或 shasum（macOS）。
+# 依赖：go、node、pnpm、7z、sha256sum 或 shasum（macOS）。
 set -euo pipefail
 
 # 切到仓库根目录，保证相对路径与 CI/本地执行一致
@@ -19,7 +25,7 @@ cd "$(dirname "$0")/.."
 VERSION="${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}"
 # 产物输出目录：bin/ 已被 .gitignore 忽略
 OUT_DIR="${OUT_DIR:-bin/release}"
-# 支持的架构：amd64 覆盖 Intel/AMD，arm64 覆盖 ARM64/鲲鹏/昇腾，armv7 覆盖 32 位 ARM
+# 支持的架构：amd64 覆盖 Intel/AMD，arm64 覆盖 ARM64/鲲鹏/昇腾/64 位树莓派，armv7 覆盖 32 位 ARM
 ARCHES=(amd64 arm64 armv7)
 
 # 发布包必须对应已提交代码；否则包内容与版本号可能不一致。
@@ -42,6 +48,18 @@ restore_web_dist() {
 }
 trap restore_web_dist EXIT
 
+# 选择可用的 7z 命令：p7zip 通常为 7z/7za，官方新版为 7zz
+if command -v 7z >/dev/null 2>&1; then
+  SEVEN_ZIP=7z
+elif command -v 7zz >/dev/null 2>&1; then
+  SEVEN_ZIP=7zz
+elif command -v 7za >/dev/null 2>&1; then
+  SEVEN_ZIP=7za
+else
+  echo "未找到 7z 命令，请安装 p7zip（macOS: brew install p7zip）" >&2
+  exit 1
+fi
+
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
@@ -49,8 +67,8 @@ mkdir -p "$OUT_DIR"
 echo "==> 构建 Web 前端"
 (cd frontend && pnpm install --frozen-lockfile && pnpm build)
 
-# 按架构编译二进制并组装发布包
-build_binary() {
+# 按架构编译二进制并组装运行时 Docker 包
+build_package() {
   local arch="$1" goarch goarm
   case "$arch" in
     amd64) goarch=amd64 ;;
@@ -63,7 +81,7 @@ build_binary() {
   local stage="${OUT_DIR}/${pkg}"
   mkdir -p "$stage"
 
-  echo "==> 编译 ${pkg}"
+  echo "==> 编译并组装 ${pkg}"
   if [ -n "${goarm:-}" ]; then
     env CGO_ENABLED=0 GOOS=linux GOARCH="$goarch" GOARM="$goarm" \
       go build -trimpath -ldflags="-s -w" -o "${stage}/music-server" ./cmd/server
@@ -72,33 +90,31 @@ build_binary() {
       go build -trimpath -ldflags="-s -w" -o "${stage}/music-server" ./cmd/server
   fi
 
-  # 二进制包同时带上配置样例、systemd 单元与部署文档，解压即可按文档安装
-  cp config.example.toml "$stage/"
-  cp deploy/music.service.example "$stage/"
-  cp deploy/README.md "$stage/DEPLOY.md"
+  # 运行时包：预编译二进制 + 配置样例 + 运行时镜像与编排 + 菜单脚本
+  cp deploy/runtime/Dockerfile deploy/runtime/docker-compose.yml "${stage}/"
+  cp deploy/runtime/config.toml.example "${stage}/"
+  cp deploy/runtime/.dockerignore "${stage}/"
+  cp deploy/runtime/DEPLOY.md "${stage}/DEPLOY.md"
+  cp deploy/deploy.sh "${stage}/deploy.sh"
+  chmod 755 "${stage}/deploy.sh" "${stage}/music-server"
 
-  tar -czf "${OUT_DIR}/${pkg}.tar.gz" -C "$OUT_DIR" "$pkg"
+  # 7z 会保留 Unix 可执行权限，解压后可直接运行 deploy.sh
+  (cd "$OUT_DIR" && "$SEVEN_ZIP" a -bso0 -bsp0 "${pkg}.7z" "$pkg")
   rm -rf "$stage"
 }
 
 for arch in "${ARCHES[@]}"; do
-  build_binary "$arch"
+  build_package "$arch"
 done
-
-# Docker 源码包：使用 git archive 只打包已跟踪文件，
-# 自动排除 node_modules、运行数据、本地配置等未入库内容。
-DOCKER_PKG="music-online-service-${VERSION}-docker-src"
-echo "==> 生成 ${DOCKER_PKG}.tar.gz"
-git archive --format=tar.gz --prefix="${DOCKER_PKG}/" -o "${OUT_DIR}/${DOCKER_PKG}.tar.gz" HEAD
 
 # 校验和：Linux 使用 sha256sum，macOS 回退到 shasum -a 256
 echo "==> 生成 sha256sums.txt"
 (
   cd "$OUT_DIR"
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum ./*.tar.gz > sha256sums.txt
+    sha256sum ./*.7z > sha256sums.txt
   else
-    shasum -a 256 ./*.tar.gz > sha256sums.txt
+    shasum -a 256 ./*.7z > sha256sums.txt
   fi
 )
 

@@ -197,6 +197,49 @@ path = %q
 	}
 }
 
+// TestLoadTLSRequiresBothFiles 验证 HTTPS 证书与私钥必须成对配置：
+// 只给其中一个时拒绝加载，避免服务静默回退到 HTTP。
+func TestLoadTLSRequiresBothFiles(t *testing.T) {
+	tmpDir := t.TempDir()
+	base := fmt.Sprintf("db_path = %q\njwt_secret = \"preset-secret\"\n",
+		filepath.Join(tmpDir, "users.db"))
+
+	cases := []struct {
+		name    string
+		tls     string
+		wantErr bool
+	}{
+		{name: "只配置证书", tls: fmt.Sprintf("tls_cert = %q\n", filepath.Join(tmpDir, "cert.pem")), wantErr: true},
+		{name: "只配置私钥", tls: fmt.Sprintf("tls_key = %q\n", filepath.Join(tmpDir, "key.pem")), wantErr: true},
+		{name: "证书与私钥成对配置", tls: fmt.Sprintf("tls_cert = %q\ntls_key = %q\n",
+			filepath.Join(tmpDir, "cert.pem"), filepath.Join(tmpDir, "key.pem"))},
+	}
+
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(tmpDir, fmt.Sprintf("tls-case-%d.toml", i))
+			if err := os.WriteFile(path, []byte(base+tc.tls), 0644); err != nil {
+				t.Fatalf("写入配置文件失败: %v", err)
+			}
+
+			cfg, err := Load(path)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("配置应被拒绝，实际加载成功")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("成对配置不应报错，实际: %v", err)
+			}
+			// 成对配置时字段应原样保留，供启动阶段启用 TLS
+			if cfg.TLSCert == "" || cfg.TLSKey == "" {
+				t.Errorf("TLS 路径应保留，实际 cert=%q key=%q", cfg.TLSCert, cfg.TLSKey)
+			}
+		})
+	}
+}
+
 // TestLoadRejectsInvalidLibraries 验证只读库配置的校验规则：
 // 名称非法/重复/与存储顶层条目重名、路径为空/与存储根或彼此重叠时拒绝加载；
 // 物理路径暂不存在不视为配置错误（启动时跳过即可）。

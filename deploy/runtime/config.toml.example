@@ -1,0 +1,44 @@
+# 家庭云音乐服务 · Docker 部署配置样例
+# 首次执行 ./deploy.sh 时会自动复制为 config.toml，无需手工创建。
+# 注意：容器内路径必须是绝对路径，且与 docker-compose.yml 的卷挂载保持一致。
+
+# 监听地址：只监听一个端口，配置 TLS 后该端口即为 HTTPS。
+# 首次部署会从空闲端口里随机选一个写入这里，之后保持不变；
+# 手动修改端口后，在 deploy.sh 菜单选择「4. 重启服务」会同步 Compose 映射。
+listen = ":8443"
+
+# HTTPS 证书与私钥（deploy.sh 首次部署自动生成到 certs/，挂载为 /certs）。
+# 两者必须同时配置；TLS 开启后同一端口不再提供明文 HTTP，避免令牌被局域网抓包复用。
+tls_cert = "/certs/cert.pem"
+tls_key = "/certs/key.pem"
+
+# 文件存储目录（唯一可写根：上传与新建/重命名/移动/删除仅在此目录内生效）
+storage_dir = "/storage"
+
+# 缓存目录（标签/封面缓存，可随时删除重建）
+cache_dir = "/cache"
+
+# SQLite 数据库文件路径：同目录会生成 jwt_secret
+db_path = "/data/users.db"
+
+# 访问令牌有效期（小时）：默认 30 天
+access_ttl_hours = 720
+
+# 刷新令牌有效期（小时）：默认 60 天；每次刷新会同时轮换并续期两个令牌
+refresh_ttl_hours = 1440
+
+# 上传会话空闲有效期（小时）：超过该时长没有写入分片的上传会被清理
+upload_ttl_hours = 24
+
+# JWT 签名密钥（留空则首次启动自动生成到 /data/jwt_secret）
+jwt_secret = ""
+
+# 只读库（可选，可配置多个）：每个库以 name 挂载为文件树的顶层目录，
+# 支持浏览/播放/下载，但不接受上传与任何修改操作。
+# 路径需在 docker-compose.yml 中额外挂载（只读），例如：
+#   volumes:
+#     - /mnt/music:/libraries/music:ro
+#
+# [[libraries]]
+# name = "音乐库"
+# path = "/libraries/music"

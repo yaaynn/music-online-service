@@ -31,6 +31,10 @@ type Config struct {
 	RefreshTTLHours int    `toml:"refresh_ttl_hours"` // 刷新令牌有效期（小时），默认 1440（60 天）
 	UploadTTLHours  int    `toml:"upload_ttl_hours"`  // 上传会话空闲有效期（小时），默认 24
 	JWTSecret       string `toml:"jwt_secret"`        // JWT 签名密钥，为空时自动生成
+	// HTTPS 证书与私钥路径：二者同时配置时服务以 TLS 启动，只配置一个会拒绝加载。
+	// 监听端口仍由 listen 决定，不额外开放 HTTP 端口。
+	TLSCert string `toml:"tls_cert"` // 证书文件（PEM）路径
+	TLSKey  string `toml:"tls_key"`  // 私钥文件（PEM）路径
 	// 只读库列表：每项以 [[libraries]] 配置，挂载为文件树的顶层虚拟目录。
 	// storage_dir 是唯一可写根，只读库不接受上传与任何变更操作。
 	Libraries []roots.Library `toml:"libraries"`
@@ -66,6 +70,12 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.UploadTTLHours == 0 {
 		cfg.UploadTTLHours = 24
+	}
+
+	// TLS 证书与私钥必须成对出现：只配置一个时拒绝启动，
+	// 避免服务静默回退到 HTTP 而让令牌在局域网中明文传输。
+	if (cfg.TLSCert == "") != (cfg.TLSKey == "") {
+		return nil, errors.New("tls_cert 与 tls_key 必须同时配置")
 	}
 
 	// 只读库配置校验：名称合法性/唯一性、路径互不重叠、不与存储根重叠，

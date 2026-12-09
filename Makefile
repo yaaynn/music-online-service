@@ -4,8 +4,8 @@
 #   make test        —— 运行全部 Go 单元测试
 #   make web         —— 安装前端依赖并构建 Web 前端（产物 web/dist）
 #   make build-linux —— 构建前端并交叉编译 Linux x86-64 二进制
-#   make package     —— 生成 amd64 二进制发布压缩包
-#   make release     —— 生成 Docker 源码包与 amd64/arm64/armv7 二进制包（含校验和）
+#   make package     —— 生成三架构 Docker 运行时发布包（含校验和）
+#   make release     —— 与 package 相同，保留给 CI 与文档引用
 #   make clean       —— 清理编译产物
 #
 # 说明：SQLite 驱动为 modernc.org/sqlite（纯 Go 实现），
@@ -20,11 +20,6 @@ BIN := bin/music-server-linux-amd64
 
 # 交叉编译环境变量：目标为 Linux 64 位 x86（amd64）
 CROSS_ENV := CGO_ENABLED=0 GOOS=linux GOARCH=amd64
-
-# 发布包目录与压缩包名称：包含二进制、配置样例、systemd 样例与部署文档
-PKG_NAME := music-online-service-$(VERSION)-linux-amd64
-PKG_DIR := bin/package/$(PKG_NAME)
-PKG_TAR := bin/$(PKG_NAME).tar.gz
 
 # 声明伪目标：不与同名文件冲突
 .PHONY: test web build-linux package release clean
@@ -42,22 +37,12 @@ web:
 build-linux: web
 	$(CROSS_ENV) go build -trimpath -ldflags="-s -w" -o $(BIN) ./cmd/server
 
-# 生成发布压缩包：内容与服务器上的目录布局直接对应，
-# 解压后按部署文档放置二进制与配置即可
-package: build-linux
-	@rm -rf $(PKG_DIR)
-	@mkdir -p $(PKG_DIR)
-	cp $(BIN) $(PKG_DIR)/music-server
-	cp config.example.toml $(PKG_DIR)/config.example.toml
-	cp deploy/music.service.example $(PKG_DIR)/music.service.example
-	cp deploy/README.md $(PKG_DIR)/DEPLOY.md
-	tar -czf $(PKG_TAR) -C bin/package $(PKG_NAME)
-	@echo "发布包已生成：$(PKG_TAR)"
-
-# 生成完整发布产物：Docker 源码包 + 三架构二进制包 + sha256sums.txt
+# 生成发布产物：三架构 Docker 运行时包（预编译二进制 + 配置 + Dockerfile + Compose）
 # 具体逻辑在脚本中，CI 与本地共用同一实现，避免两套打包流程出现差异
+package: release
+
 release:
-	./scripts/package-release.sh
+	VERSION=$(VERSION) ./scripts/package-release.sh
 
 # 清理编译产物目录
 clean:

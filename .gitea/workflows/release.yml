@@ -5,11 +5,10 @@
 #   2) 手动运行：填写已存在的标签（如 v0.1.0）。
 #
 # 发布物（见 scripts/package-release.sh）：
-#   - music-online-service-<ver>-docker-src.tar.gz      源码 + deploy，用户自行 docker compose 构建
-#   - music-online-service-<ver>-linux-amd64.tar.gz     二进制包（Intel/AMD）
-#   - music-online-service-<ver>-linux-arm64.tar.gz     二进制包（ARM64/鲲鹏/昇腾）
-#   - music-online-service-<ver>-linux-armv7.tar.gz     二进制包（32 位 ARM）
-#   - sha256sums.txt                                    全部压缩包的校验和
+#   - music-online-service-<ver>-linux-amd64.7z   运行时包（Intel/AMD）
+#   - music-online-service-<ver>-linux-arm64.7z   运行时包（ARM64/鲲鹏/昇腾/64 位树莓派）
+#   - music-online-service-<ver>-linux-armv7.7z   运行时包（32 位 ARM）
+#   - sha256sums.txt                              全部压缩包的校验和
 #
 # 前置条件：
 #   - Gitea 已配置 act_runner，且存在下方 runs-on 使用的 ubuntu-latest 标签；
@@ -92,6 +91,13 @@ jobs:
         with:
           version: 12.8.1
 
+      - name: 安装 7z
+        run: |
+          if ! command -v 7z >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq p7zip-full
+          fi
+
       - name: 解析发布标签
         run: |
           TAG="${{ github.event.inputs.tag }}"
@@ -117,8 +123,8 @@ jobs:
           # 发布说明：固定包含各产物用途与校验方式
           BODY="## ${TAG}
 
-          - Docker 源码包：解压后在 deploy 目录执行 docker compose up -d --build
-          - 二进制包：amd64 / arm64 / armv7，安装步骤见包内 DEPLOY.md
+          - 运行时包：解压后执行 ./deploy.sh，按菜单完成部署，无需在服务器上编译
+          - 适用架构：amd64 / arm64 / armv7
           - 校验：sha256sum -c sha256sums.txt"
 
           # 已存在同标签 Release 时复用，保证手动重跑可以覆盖资产
@@ -138,7 +144,7 @@ jobs:
           # 删除同名旧资产：Gitea 不允许同 Release 下重名附件
           EXISTING=$(curl -fsS -H "Authorization: token ${GITEA_TOKEN}" \
             "${GITEA_API}/releases/${RELEASE_ID}/assets")
-          for FILE in bin/release/*.tar.gz bin/release/sha256sums.txt; do
+          for FILE in bin/release/*.7z bin/release/sha256sums.txt; do
             NAME=$(basename "$FILE")
             ASSET_ID=$(echo "$EXISTING" \
               | jq -r --arg n "$NAME" '.[] | select(.name == $n) | .id' | head -n1)
@@ -149,7 +155,7 @@ jobs:
           done
 
           # 上传全部产物与校验和
-          for FILE in bin/release/*.tar.gz bin/release/sha256sums.txt; do
+          for FILE in bin/release/*.7z bin/release/sha256sums.txt; do
             NAME=$(basename "$FILE")
             curl -fsS -X POST -H "Authorization: token ${GITEA_TOKEN}" \
               -H 'Content-Type: application/octet-stream' \

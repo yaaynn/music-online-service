@@ -1,0 +1,11 @@
+# 构建上下文只保留运行所需文件，避免把数据、证书和备份发给 Docker 守护进程
+data
+storage
+cache
+certs
+config.toml
+.env
+*.7z
+*.tar.gz
+DEPLOY.md
+deploy.sh
