@@ -4599,6 +4599,161 @@ a.tree-name:hover {
   font: 13px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+/* ===== 版本协商：顶部提示与不兼容阻断页 ===== */
+.version-gate-banner {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: min(720px, calc(100vw - 32px));
+  padding: 10px 14px;
+  border: 1px solid #e6c98a;
+  border-radius: 10px;
+  background: #fff8e6;
+  color: #6b4e00;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.version-gate-banner button {
+  flex: none;
+  border: 1px solid #d9b96f;
+  border-radius: 6px;
+  background: #fff;
+  color: #6b4e00;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+
+.version-gate-page {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--color-bg);
+}
+
+.version-gate-card {
+  width: min(520px, 100%);
+  padding: 28px;
+  border: 1px solid var(--color-border);
+  border-radius: 14px;
+  background: var(--color-surface);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.08);
+}
+
+.version-gate-card h1 {
+  margin: 0 0 8px;
+  font-size: 22px;
+  color: var(--color-text);
+}
+
+.version-gate-action {
+  margin: 0 0 18px;
+  color: var(--color-danger);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.version-gate-meta {
+  display: grid;
+  gap: 10px;
+  margin: 0 0 18px;
+}
+
+.version-gate-meta div {
+  display: grid;
+  grid-template-columns: 56px 1fr;
+  gap: 8px;
+}
+
+.version-gate-meta dt {
+  color: var(--color-text-muted);
+}
+
+.version-gate-meta dd {
+  margin: 0;
+  color: var(--color-text);
+  word-break: break-all;
+}
+
+.version-gate-hint {
+  margin: 0 0 18px;
+  color: var(--color-text-muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.version-gate-retry {
+  border: none;
+  border-radius: 8px;
+  background: var(--color-primary);
+  color: #fff;
+  padding: 8px 18px;
+  cursor: pointer;
+}
+
+.version-gate-retry:hover {
+  background: var(--color-primary-hover);
+}
+
+/* ===== 已信任服务器证书：列表 + 指纹 + 撤销 ===== */
+.trusted-cert-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.trusted-cert-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--color-border);
+}
+
+.trusted-cert-item:first-child {
+  padding-top: 0;
+  border-top: none;
+}
+
+/* 地址与指纹都可能很长：允许换行，避免撑破设置卡 */
+.trusted-cert-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.trusted-cert-origin {
+  font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+  word-break: break-all;
+}
+
+.trusted-cert-meta {
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+.trusted-cert-fingerprint {
+  font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--color-text-muted);
+  word-break: break-all;
+}
+
+.trusted-cert-item .settings-server-button {
+  flex: none;
+}
+
 /* ===== 桌面歌词搜索窗：整页作为搜索弹窗的容器 ===== */
 .desktop-lyrics-search-page {
   min-height: 100vh;

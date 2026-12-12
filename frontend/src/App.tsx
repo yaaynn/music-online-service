@@ -16,12 +16,14 @@ import { DesktopLyricsPage } from './player/DesktopLyricsPage'
 import { DesktopLyricsSearchPage } from './player/DesktopLyricsSearchPage'
 import { SettingsPage } from './settings/SettingsPage'
 import { DesktopLyricsSettingsPage } from './player/DesktopLyricsSettingsPage'
+import { VersionGate } from './version/VersionGate'
 
 export default function App() {
   return (
     // 全局认证 Provider：向整棵路由树提供登录态
     <AuthProvider>
-      <Routes>
+      <VersionGate>
+        <Routes>
         {/* 登录页：无需登录即可访问 */}
         <Route path="/login" element={<LoginPage />} />
         {/* 桌面歌词窗：独立于主布局与登录守卫，只消费主进程推送的载荷 */}
@@ -58,6 +60,7 @@ export default function App() {
         {/* 其余路径一律回到文件页 */}
         <Route path="*" element={<Navigate to="/files" replace />} />
       </Routes>
+      </VersionGate>
     </AuthProvider>
   )
 }

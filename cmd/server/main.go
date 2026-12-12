@@ -31,6 +31,7 @@ import (
 	"music-online-service/internal/roots"
 	"music-online-service/internal/settings"
 	"music-online-service/internal/tagfix"
+	"music-online-service/internal/version"
 	"music-online-service/web"
 )
 
@@ -249,6 +250,8 @@ func run(configPath string) error {
 	// 根路由：/api/ 前缀统一套鉴权中间件（Bearer 头或 Cookie 任一通过即可）
 	mux := http.NewServeMux()
 	mux.Handle("/api/", auth.RequireAuth(cfg.JWTSecret, apiMux))
+	// 版本信息：无需登录，登录页也要用它判断客户端与服务端协议是否兼容
+	mux.Handle("GET /api/version", version.Handler())
 	// 登录与刷新精确注册在根 mux：二者都无需有效访问令牌
 	// （特异性高于 /api/ 前缀模式，不会被 RequireAuth 拦截）
 	mux.Handle("POST /api/auth/login", authH)

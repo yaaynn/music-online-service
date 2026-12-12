@@ -1,8 +1,22 @@
 // Electron 主进程：创建加载后端页面的桌面窗口，并提供托盘常驻、单实例、
 // 窗口尺寸记忆、安全导航限制与歌词桥接 IPC；桌面歌词窗由 lyrics-window.cjs 管理
 const path = require('node:path')
-const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, screen, globalShortcut, net, dialog } = require('electron')
+const tls = require('node:tls')
+const nodeNet = require('node:net')
+const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, screen, globalShortcut, net, dialog, session } = require('electron')
 const { loadSettings, updateSettings } = require('./settings.cjs')
+const {
+  normalizeFingerprint,
+  isTrustableCertificateError,
+  describeCertificateError,
+  describeTlsAuthorizationError,
+  normalizeOrigin,
+  certificateInfoFromElectron,
+  certificateInfoFromPeer,
+  formatCertificateDate,
+} = require('./cert-trust.cjs')
+const desktopVersion = require('./version.json')
+const { parseCompat, formatCompat, negotiate, actionText } = require('./compat.cjs')
 const { createLyricsWindowManager } = require('./lyrics-window.cjs')
 const { createLyricsSettingsWindowManager } = require('./lyrics-settings-window.cjs')
 const { readLyricsSettings, updateLyricsSettings } = require('./lyrics-settings.cjs')
@@ -39,12 +53,12 @@ const SERVER_TEST_TIMEOUT = 5000
 // 直接展示对用户没有帮助，这里按常见原因归类
 function describeNetworkError(error) {
   const message = typeof error?.message === 'string' ? error.message : ''
-  if (message.includes('ERR_NAME_NOT_RESOLVED')) return '无法解析主机名'
-  if (message.includes('ERR_CONNECTION_REFUSED')) return '连接被拒绝，服务可能未启动'
-  if (message.includes('ERR_CONNECTION_TIMED_OUT')) return '连接超时'
-  if (message.includes('ERR_ADDRESS_UNREACHABLE')) return '地址不可达'
+  if (message.includes('ERR_NAME_NOT_RESOLVED') || message.includes('ENOTFOUND')) return '无法解析主机名'
+  if (message.includes('ERR_CONNECTION_REFUSED') || message.includes('ECONNREFUSED')) return '连接被拒绝，服务可能未启动'
+  if (message.includes('ERR_CONNECTION_TIMED_OUT') || message.includes('ETIMEDOUT')) return '连接超时'
+  if (message.includes('ERR_ADDRESS_UNREACHABLE') || message.includes('EHOSTUNREACH') || message.includes('ENETUNREACH')) return '地址不可达'
   if (message.includes('ERR_CONNECTION_CLOSED')) return '连接被服务端关闭'
-  if (message.includes('ERR_CONNECTION_RESET')) return '连接被重置'
+  if (message.includes('ERR_CONNECTION_RESET') || message.includes('ECONNRESET')) return '连接被重置'
   if (message.includes('ERR_INTERNET_DISCONNECTED')) return '本机网络未连接'
   // HTTPS 证书类错误统一归为「证书不受信任」，提示用户去信任证书或改用 http
   if (message.includes('ERR_CERT_')) return 'HTTPS 证书不受信任、已过期或与地址不匹配'
@@ -55,45 +69,58 @@ function describeNetworkError(error) {
 // 用 /api/auth/me 作为探针：本服务无论是否登录都会返回 JSON
 // （200 {username} 或 401 {error}），据此区分「本音乐服务」与「其它 HTTP 服务」。
 async function testServerUrl(target) {
-  const controller = new AbortController()
-  const timer = setTimeout(() => { controller.abort() }, SERVER_TEST_TIMEOUT)
+  // 测试期间临时允许目标 origin 参与证书校验与确认；
+  // 测试结束后立即移除，避免未保存的地址长期获得放行资格
+  const targetOrigin = normalizeOrigin(target)
+  if (targetOrigin !== '') pendingCertOrigins.add(targetOrigin)
   try {
-    // no-store：测试结果必须反映当前状态，不能使用缓存
-    const response = await net.fetch(`${target}/api/auth/me`, {
-      method: 'GET',
-      cache: 'no-store',
-      signal: controller.signal,
-    })
-    const status = response.status
-    // 读取响应体用于确认是否为本服务的 JSON；读取失败按非本服务处理
-    let body = null
+    // HTTPS 先用 Node TLS 预探测证书：自签名证书在这里弹窗确认，
+    // 避免 net.fetch 只返回一个无法区分原因的失败
+    const probe = await probeServerCertificate(target)
+    if (!probe.ok) return { ok: false, message: probe.message }
+
+    const controller = new AbortController()
+    const timer = setTimeout(() => { controller.abort() }, SERVER_TEST_TIMEOUT)
     try {
-      body = await response.json()
-    } catch {
-      body = null
-    }
-    if (status === 401) {
-      // 未登录是正常状态：服务在线即可判定连接成功
-      if (body !== null && typeof body === 'object' && typeof body.error === 'string') {
-        return { ok: true, message: '连接成功（服务在线，当前未登录）' }
+      // no-store：测试结果必须反映当前状态，不能使用缓存
+      const response = await net.fetch(`${target}/api/auth/me`, {
+        method: 'GET',
+        cache: 'no-store',
+        signal: controller.signal,
+      })
+      const status = response.status
+      // 读取响应体用于确认是否为本服务的 JSON；读取失败按非本服务处理
+      let body = null
+      try {
+        body = await response.json()
+      } catch {
+        body = null
       }
-      return { ok: false, message: `可以访问，但返回内容不像是音乐服务（HTTP ${status}）` }
-    }
-    if (status === 200) {
-      if (body !== null && typeof body === 'object' && typeof body.username === 'string') {
-        return { ok: true, message: '连接成功' }
+      if (status === 401) {
+        // 未登录是正常状态：服务在线即可判定连接成功
+        if (body !== null && typeof body === 'object' && typeof body.error === 'string') {
+          return { ok: true, message: '连接成功（服务在线，当前未登录）' }
+        }
+        return { ok: false, message: `可以访问，但返回内容不像是音乐服务（HTTP ${status}）` }
       }
-      return { ok: false, message: `可以访问，但返回内容不像是音乐服务（HTTP ${status}）` }
+      if (status === 200) {
+        if (body !== null && typeof body === 'object' && typeof body.username === 'string') {
+          return { ok: true, message: '连接成功' }
+        }
+        return { ok: false, message: `可以访问，但返回内容不像是音乐服务（HTTP ${status}）` }
+      }
+      return { ok: false, message: `可以访问，但不是音乐服务或服务异常（HTTP ${status}）` }
+    } catch (error) {
+      // abort 由超时触发；其它网络错误按具体原因说明
+      if (controller.signal.aborted) {
+        return { ok: false, message: `连接超时（${SERVER_TEST_TIMEOUT / 1000} 秒）` }
+      }
+      return { ok: false, message: `无法连接：${describeNetworkError(error)}` }
+    } finally {
+      clearTimeout(timer)
     }
-    return { ok: false, message: `可以访问，但不是音乐服务或服务异常（HTTP ${status}）` }
-  } catch (error) {
-    // abort 由超时触发；其它网络错误按具体原因说明
-    if (controller.signal.aborted) {
-      return { ok: false, message: `连接超时（${SERVER_TEST_TIMEOUT / 1000} 秒）` }
-    }
-    return { ok: false, message: `无法连接：${describeNetworkError(error)}` }
   } finally {
-    clearTimeout(timer)
+    if (targetOrigin !== '') pendingCertOrigins.delete(targetOrigin)
   }
 }
 
@@ -141,14 +168,328 @@ function isRecoverySender(event) {
     && event.sender === serverSettingsWindow.webContents
 }
 
+// ===== 应用内证书信任 =====
+// 信任粒度：origin（协议 + 主机 + 端口）+ SHA-256 指纹。
+// 「仅本次」只放内存；「始终」写入 settings.json 的 trustedCertificates。
+// 不使用 --ignore-certificate-errors，也不把证书装进系统钥匙串。
+const sessionTrustedCertificates = new Map() // origin -> Set<fingerprint>
+const certTrustPrompts = new Map()           // origin|fingerprint -> Promise<boolean>
+// 连接测试可能访问尚未保存的地址：测试期间临时允许该 origin 参与证书确认
+const pendingCertOrigins = new Set()
+// 最近一次证书确认时间：用于避免取消后紧接着再弹「加载失败」对话框
+let certPromptAt = 0
+
+// 读取持久化的证书信任表；结构非法或指纹无效的条目直接忽略
+function trustedCertificateStore() {
+  const raw = loadSettings().trustedCertificates
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const store = {}
+  for (const [origin, entry] of Object.entries(raw)) {
+    if (typeof origin !== 'string' || entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const fingerprint = normalizeFingerprint(entry.fingerprint)
+    if (fingerprint === '') continue
+    store[origin] = {
+      fingerprint,
+      subject: typeof entry.subject === 'string' ? entry.subject : '',
+      issuer: typeof entry.issuer === 'string' ? entry.issuer : '',
+      addedAt: typeof entry.addedAt === 'string' ? entry.addedAt : '',
+      expiresAt: Number(entry.expiresAt) || 0,
+    }
+  }
+  return store
+}
+
+// 判断某个 origin 是否已经持久信任了指定指纹
+function isPersistentlyTrusted(origin, fingerprint) {
+  const entry = trustedCertificateStore()[origin]
+  return entry !== undefined && entry.fingerprint === fingerprint
+}
+
+// 判断某个 origin 是否在本次进程内被临时信任
+function isSessionTrusted(origin, fingerprint) {
+  return sessionTrustedCertificates.get(origin)?.has(fingerprint) === true
+}
+
+// 综合判断：持久信任或本次信任任一命中即可
+function isCertificateTrusted(origin, fingerprint) {
+  if (fingerprint === '') return false
+  return isPersistentlyTrusted(origin, fingerprint) || isSessionTrusted(origin, fingerprint)
+}
+
+// 记录「仅本次信任」：不落盘，退出客户端后失效
+function rememberSessionCertificate(origin, fingerprint) {
+  const set = sessionTrustedCertificates.get(origin) ?? new Set()
+  set.add(fingerprint)
+  sessionTrustedCertificates.set(origin, set)
+}
+
+// 记录「始终信任」：写入 settings.json；同一 origin 只保留最新指纹
+function rememberPersistentCertificate(origin, info) {
+  const store = trustedCertificateStore()
+  store[origin] = {
+    fingerprint: info.fingerprint,
+    subject: info.subject,
+    issuer: info.issuer,
+    addedAt: new Date().toISOString(),
+    expiresAt: info.validExpiry,
+  }
+  updateSettings({ trustedCertificates: store })
+}
+
+// 撤销某个 origin 的持久信任；同时清理本次进程内的临时信任
+function forgetTrustedCertificate(origin) {
+  const store = trustedCertificateStore()
+  if (store[origin] !== undefined) {
+    delete store[origin]
+    updateSettings({ trustedCertificates: store })
+  }
+  sessionTrustedCertificates.delete(origin)
+}
+
+// 只有当前服务器与正在测试的地址允许进入证书确认流程，防止任意页面触发信任弹窗
+function isAllowedCertificateOrigin(origin) {
+  if (origin === '') return false
+  try {
+    const parsed = new URL(origin)
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false
+  } catch {
+    return false
+  }
+  if (origin === normalizeOrigin(serverUrl)) return true
+  return pendingCertOrigins.has(origin)
+}
+
+// 证书校验回调只拿得到 hostname（没有端口），按主机名匹配允许范围
+function isAllowedCertificateHost(hostname) {
+  const target = String(hostname ?? '').toLowerCase()
+  if (target === '') return false
+  try {
+    if (new URL(serverUrl).hostname.toLowerCase() === target) return true
+  } catch {
+    // serverUrl 理论上已经归一化，解析失败时继续检查测试地址
+  }
+  for (const origin of pendingCertOrigins) {
+    try {
+      if (new URL(origin).hostname.toLowerCase() === target) return true
+    } catch {
+      // 忽略非法测试地址
+    }
+  }
+  return false
+}
+
+// 按主机名与指纹判断是否已信任：用于 setCertificateVerifyProc（拿不到端口）
+function isCertificateTrustedForHost(hostname, fingerprint) {
+  const target = String(hostname ?? '').toLowerCase()
+  if (target === '' || fingerprint === '') return false
+  for (const [origin, entry] of Object.entries(trustedCertificateStore())) {
+    try {
+      if (new URL(origin).hostname.toLowerCase() === target && entry.fingerprint === fingerprint) return true
+    } catch {
+      // 忽略历史遗留的非法 origin
+    }
+  }
+  for (const [origin, fingerprints] of sessionTrustedCertificates) {
+    try {
+      if (new URL(origin).hostname.toLowerCase() === target && fingerprints.has(fingerprint)) return true
+    } catch {
+      // 忽略非法 origin
+    }
+  }
+  return false
+}
+
+// 证书确认框的父窗口：优先本地恢复窗，其次是主窗口；都不可用时用系统默认
+function certificateDialogParent() {
+  if (serverSettingsWindow !== null && !serverSettingsWindow.isDestroyed() && serverSettingsWindow.isVisible()) {
+    return serverSettingsWindow
+  }
+  if (mainWindow !== null && !mainWindow.isDestroyed()) {
+    if (!mainWindow.isVisible()) mainWindow.show()
+    return mainWindow
+  }
+  return BrowserWindow.getFocusedWindow()
+}
+
+// 展示证书详情并让用户选择：仅本次 / 始终 / 取消。
+// 默认按钮是「取消」，避免误触信任来路不明的证书。
+async function promptCertificateTrust(origin, info, reason) {
+  const oldEntry = trustedCertificateStore()[origin]
+  const detail = [
+    `服务器：${origin}`,
+    `原因：${reason}`,
+    `证书主体：${info.subject === '' ? '未知' : info.subject}`,
+    `颁发者：${info.issuer === '' ? '未知' : info.issuer}`,
+    `有效期：${formatCertificateDate(info.validStart)} 至 ${formatCertificateDate(info.validExpiry)}`,
+    `SHA-256 指纹：${info.fingerprint}`,
+    oldEntry !== undefined && oldEntry.fingerprint !== info.fingerprint
+      ? `此前信任的指纹：${oldEntry.fingerprint}（与当前证书不一致）`
+      : '',
+    '只有当这是你自己的服务器时才继续；首次连接请与服务器上的证书指纹核对。',
+  ].filter((line) => line !== '').join('\n\n')
+
+  const options = {
+    type: 'warning',
+    title: '服务器证书未受信任',
+    message: '是否信任这台服务器的证书？',
+    detail,
+    buttons: ['仅本次信任', '始终信任此证书', '取消'],
+    defaultId: 2,
+    cancelId: 2,
+    noLink: true,
+  }
+  const parent = certificateDialogParent()
+  const result = parent !== null && parent !== undefined
+    ? await dialog.showMessageBox(parent, options)
+    : await dialog.showMessageBox(options)
+  certPromptAt = Date.now()
+
+  if (result.response === 0) {
+    rememberSessionCertificate(origin, info.fingerprint)
+    return true
+  }
+  if (result.response === 1) {
+    rememberPersistentCertificate(origin, info)
+    rememberSessionCertificate(origin, info.fingerprint)
+    return true
+  }
+  return false
+}
+
+// 同一张证书的多个并发请求共用一次弹窗，避免主框架与子资源各弹一次
+function ensureCertificateTrusted(origin, info, reason) {
+  if (info.fingerprint === '') return Promise.resolve(false)
+  if (isCertificateTrusted(origin, info.fingerprint)) return Promise.resolve(true)
+
+  const key = `${origin}|${info.fingerprint}`
+  const existing = certTrustPrompts.get(key)
+  if (existing !== undefined) return existing
+
+  const promise = promptCertificateTrust(origin, info, reason)
+    .catch(() => false)
+    .finally(() => { certTrustPrompts.delete(key) })
+  certTrustPrompts.set(key, promise)
+  return promise
+}
+
+// 主窗口/子资源遇到证书错误：只处理允许的 origin，用户确认后放行本次请求
+app.on('certificate-error', (event, _webContents, url, error, certificate, callback) => {
+  const origin = normalizeOrigin(url)
+  if (!isAllowedCertificateOrigin(origin) || !isTrustableCertificateError(error)) {
+    callback(false)
+    return
+  }
+  const info = certificateInfoFromElectron(certificate)
+  if (info.fingerprint === '') {
+    callback(false)
+    return
+  }
+  // 必须先阻止默认失败，再异步弹窗；确认后通过 callback(true) 放行
+  event.preventDefault()
+  ensureCertificateTrusted(origin, info, describeCertificateError(error))
+    .then((trusted) => { callback(trusted) })
+    .catch(() => { callback(false) })
+})
+
+// 安装会话级证书校验：已按指纹信任的证书直接放行，
+// 其余交回 Chromium 默认校验（随后由 certificate-error 弹窗处理）。
+function installCertificateVerification() {
+  session.defaultSession.setCertificateVerifyProc((request, callback) => {
+    if (!isAllowedCertificateHost(request.hostname)) {
+      callback(-3)
+      return
+    }
+    const info = certificateInfoFromElectron(request.certificate)
+    if (info.fingerprint !== '' && isCertificateTrustedForHost(request.hostname, info.fingerprint)) {
+      callback(0)
+      return
+    }
+    callback(-3)
+  })
+}
+
+// TLS 预探测：连接测试在 net.fetch 之前先读取服务器证书，
+// 让自签名证书能在测试阶段直接弹窗，而不是只返回一个笼统的失败。
+function probeServerCertificate(target) {
+  return new Promise((resolve) => {
+    let url
+    try {
+      url = new URL(target)
+    } catch {
+      resolve({ ok: false, message: '服务器地址格式错误' })
+      return
+    }
+    if (url.protocol !== 'https:') {
+      resolve({ ok: true })
+      return
+    }
+
+    const host = url.hostname
+    const port = Number(url.port || 443)
+    const origin = url.origin
+    const socket = tls.connect({
+      host,
+      port,
+      // IP 地址不发送 SNI；只有域名才设置 servername
+      ...(nodeNet.isIP(host) === 0 ? { servername: host } : {}),
+      rejectUnauthorized: false,
+    })
+    let settled = false
+    const finish = (result) => {
+      if (settled) return
+      settled = true
+      socket.destroy()
+      resolve(result)
+    }
+
+    socket.setTimeout(SERVER_TEST_TIMEOUT, () => {
+      finish({ ok: false, message: `连接超时（${SERVER_TEST_TIMEOUT / 1000} 秒）` })
+    })
+    socket.once('error', (error) => {
+      finish({ ok: false, message: `无法连接：${describeNetworkError(error)}` })
+    })
+    socket.once('secureConnect', async () => {
+      // 握手完成后关闭连接超时：接下来可能等待用户确认证书，
+      // 不能让 5 秒超时在用户思考时把连接判死
+      socket.setTimeout(0)
+      const info = certificateInfoFromPeer(socket.getPeerCertificate())
+      // 系统已信任：直接进入 HTTP 探测
+      if (socket.authorized) {
+        finish({ ok: true })
+        return
+      }
+      const reason = describeTlsAuthorizationError(socket.authorizationError)
+      if (isCertificateTrusted(origin, info.fingerprint)) {
+        finish({ ok: true })
+        return
+      }
+
+      try {
+        const trusted = await ensureCertificateTrusted(origin, info, reason)
+        if (!trusted) {
+          finish({ ok: false, message: '未信任服务器证书，已取消连接' })
+          return
+        }
+        finish({ ok: true })
+      } catch {
+        finish({ ok: false, message: '处理服务器证书失败' })
+      }
+    })
+  })
+}
+
 // 主窗口加载失败对话框是否已显示：避免同一轮失败重复弹窗
 let loadFailureDialogVisible = false
+// 最近一次已提示过的版本组合：避免页面刷新/跳转时重复弹同一个版本提示
+let versionNoticeKey = ''
 
 // 主窗口加载失败时不能只留一个白窗口：弹出原生对话框说明原因，
 // 并提供「重试 / 服务器地址… / 退出」三个出口。
 // 常见原因：服务未启动、地址填错、HTTPS 自签名证书未受信任。
 function showLoadFailure(errorDescription) {
   if (isQuitting || loadFailureDialogVisible) return
+  // 证书确认刚结束（尤其是用户选择取消）时不再叠加一个通用的加载失败提示
+  if (/ERR_CERT_/.test(errorDescription) && Date.now() - certPromptAt < 10000) return
   loadFailureDialogVisible = true
 
   const reason = describeNetworkError({ message: errorDescription })
@@ -189,6 +530,84 @@ function showLoadFailure(errorDescription) {
   }).catch(() => {
     loadFailureDialogVisible = false
   })
+}
+
+// 解析服务端返回的 compat 对象；字段非法时返回 null
+function parseCompatObject(value) {
+  if (value === null || typeof value !== 'object') return null
+  const current = Number(value.current)
+  const max = Number(value.max)
+  const min = Number(value.min)
+  if (![current, max, min].every((item) => Number.isInteger(item) && item >= 0)) return null
+  if (min > current || current > max) return null
+  return { current, max, min }
+}
+
+// 页面加载完成后检查服务端版本：
+// 旧服务端没有 /api/version 时只提示一次；协议不兼容时说明该升级哪一端。
+// 这里使用主进程原生对话框，因此即使服务端下发的是旧前端也能看到提示。
+async function checkServerVersion() {
+  if (mainWindow === null || mainWindow.isDestroyed()) return
+  const controller = new AbortController()
+  const timer = setTimeout(() => { controller.abort() }, SERVER_TEST_TIMEOUT)
+  try {
+    const response = await net.fetch(`${serverUrl}/api/version`, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+    // 旧服务端没有 /api/version：未匹配路由会落到 /api/ 鉴权，返回 401；
+    // 也有部署可能直接返回 404。两种情况都按“不支持版本协商”提示。
+    if (response.status === 404 || response.status === 401) {
+      const key = `legacy|${serverUrl}`
+      if (versionNoticeKey === key) return
+      versionNoticeKey = key
+      const result = await dialog.showMessageBox(mainWindow, {
+        type: 'warning',
+        title: '服务端版本较旧',
+        message: '服务端不支持版本协商',
+        detail: `客户端 ${desktopVersion.appVersion}（协议 ${desktopVersion.compat}）\n服务端未提供 /api/version，可能是旧版本。\n新功能可能不可用，建议升级服务端。`,
+        buttons: ['继续使用', '服务器地址…'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      })
+      if (!isQuitting && result.response === 1) openServerSettings()
+      return
+    }
+    if (!response.ok) return
+    const data = await response.json()
+    const serverVersion = typeof data?.appVersion === 'string' ? data.appVersion : ''
+    const serverCompat = parseCompatObject(data?.compat) ?? parseCompat(data?.compatCode)
+    const clientCompat = parseCompat(desktopVersion.compat)
+    if (serverVersion === '' || serverCompat === null || clientCompat === null) return
+
+    const negotiation = negotiate(clientCompat, serverCompat)
+    if (negotiation.compatible) return
+    const key = `${serverUrl}|${serverVersion}|${negotiation.action}`
+    if (versionNoticeKey === key) return
+    versionNoticeKey = key
+
+    const result = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      title: '版本不兼容',
+      message: '客户端与服务端版本不兼容',
+      detail: [
+        `客户端 ${desktopVersion.appVersion}（协议 ${formatCompat(clientCompat)}）`,
+        `服务端 ${serverVersion}（协议 ${formatCompat(serverCompat)}）`,
+        actionText(negotiation.action),
+      ].join('\n'),
+      buttons: ['继续使用', '退出'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    })
+    if (!isQuitting && result.response === 1) app.quit()
+  } catch {
+    // 网络失败由 did-fail-load 统一提示；版本检查本身静默跳过
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 // 加载主窗口页面：失败由 did-fail-load 统一提示，这里只记录日志。
@@ -339,6 +758,12 @@ function createWindow() {
     // 只处理当前配置的服务地址，外部跳转失败不弹窗
     if (typeof validatedURL === 'string' && validatedURL !== '' && !isSameOrigin(validatedURL)) return
     showLoadFailure(errorDescription)
+  })
+
+  // 页面加载成功后做一次版本协商：旧服务端没有 /api/version 时给出原生提示，
+  // 协议不兼容时明确说明升级客户端还是服务端
+  mainWindow.webContents.on('did-finish-load', () => {
+    void checkServerVersion()
   })
 
   // 渲染进程崩溃或被系统回收时同样给出明确提示，允许用户手动重新加载
@@ -492,6 +917,20 @@ if (!app.requestSingleInstanceLock()) {
     })
     lyricsSettingsWindow = createLyricsSettingsWindowManager({ getServerUrl: () => serverUrl })
 
+    // 桌面客户端版本信息：preload 在窗口创建时同步读取，
+    // 必须在 createWindow() 之前注册，否则 sendSync 拿不到返回值
+    ipcMain.on('app:version-info', (event) => {
+      event.returnValue = {
+        appVersion: desktopVersion.appVersion,
+        compat: parseCompat(desktopVersion.compat) ?? { current: 0, max: 0, min: 0 },
+        capabilities: ['cert-trust', 'server-settings', 'desktop-lyrics'],
+      }
+    })
+
+    // 先在默认会话上安装证书校验钩子，再创建窗口：
+    // 已按指纹信任的证书直接放行，其余交给 Chromium 与证书确认弹窗
+    installCertificateVerification()
+
     createWindow()
     createTray()
     createMenu()
@@ -541,6 +980,26 @@ if (!app.requestSingleInstanceLock()) {
       }
       return testServerUrl(target)
     })
+    // 已信任证书列表：设置页展示地址、主体与指纹，用于核对和撤销
+    ipcMain.handle('cert:list', (event) => {
+      if (!isTrustedSender(event) && !isRecoverySender(event)) return []
+      return Object.entries(trustedCertificateStore())
+        .map(([origin, entry]) => ({ origin, ...entry }))
+        .sort((a, b) => a.origin.localeCompare(b.origin))
+    })
+    // 撤销某个地址的证书信任：只删除本地指纹记录，不修改系统钥匙串；
+    // 撤销后下次连接会重新进入证书确认流程
+    ipcMain.handle('cert:revoke', (event, origin) => {
+      if (!isTrustedSender(event) && !isRecoverySender(event)) {
+        return { ok: false, error: '无权修改证书信任' }
+      }
+      if (typeof origin !== 'string' || normalizeOrigin(origin) === '') {
+        return { ok: false, error: '证书地址无效' }
+      }
+      forgetTrustedCertificate(origin)
+      return { ok: true }
+    })
+
     // 关闭本地恢复窗：只接受恢复窗自身请求，避免页面误关
     ipcMain.on('server:close-settings', (event) => {
       if (!isRecoverySender(event)) return

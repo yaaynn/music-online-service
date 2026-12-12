@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { errorMessage } from '../api/client'
 import { fetchSettings, updateSettings } from '../api/settings'
 import type { AppSettings } from '../api/settings'
+import type { TrustedCertificate } from '../player/desktop'
 import { ServerSettingsForm } from './ServerSettingsForm'
 
 // 单个开关行：标题 + 说明 + 开关控件
@@ -63,6 +64,100 @@ function ServerSettingsCard() {
   )
 }
 
+// 已信任证书卡：展示应用内按指纹信任的服务器证书，并允许撤销。
+// 这些记录只影响当前客户端，不会修改系统钥匙串。
+function TrustedCertificatesCard() {
+  const api = typeof window !== 'undefined' ? window.mosDesktop : undefined
+  const isDesktop = api?.isDesktop === true
+  const [items, setItems] = useState<TrustedCertificate[] | null>(null)
+  const [error, setError] = useState('')
+  // 正在撤销的 origin：只禁用对应按钮，避免重复点击
+  const [revoking, setRevoking] = useState('')
+
+  useEffect(() => {
+    if (!isDesktop) return
+    // 旧版 preload 没有该能力时按空列表处理
+    if (api?.listTrustedCertificates === undefined) {
+      setItems([])
+      return
+    }
+    let cancelled = false
+    api.listTrustedCertificates()
+      .then((list) => {
+        if (!cancelled) setItems(Array.isArray(list) ? list : [])
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setError('读取已信任证书失败')
+          setItems([])
+        }
+      })
+    return () => { cancelled = true }
+  }, [isDesktop, api])
+
+  // 撤销某个地址的信任：成功后从列表移除，下次连接会重新确认证书
+  async function revoke(origin: string): Promise<void> {
+    if (api?.revokeTrustedCertificate === undefined || revoking !== '') return
+    setRevoking(origin)
+    setError('')
+    try {
+      const result = await api.revokeTrustedCertificate(origin)
+      if (!result.ok) {
+        setError(result.error ?? '撤销证书信任失败')
+        return
+      }
+      setItems((prev) => prev?.filter((item) => item.origin !== origin) ?? [])
+    } catch {
+      setError('撤销证书信任失败，请重试')
+    } finally {
+      setRevoking('')
+    }
+  }
+
+  // 浏览器端没有本地证书信任，不展示该卡片
+  if (!isDesktop) return null
+
+  return (
+    <section className="settings-card trusted-cert-card" aria-label="服务器证书">
+      <div className="settings-server-head">
+        <span className="settings-row-title">服务器证书</span>
+        <span className="settings-row-desc">
+          仅对当前客户端生效。信任记录按服务器地址与 SHA-256 指纹固定；服务器换证书后需要重新确认。
+        </span>
+      </div>
+      {error !== '' && <p className="settings-server-error">{error}</p>}
+      {items === null ? (
+        <p className="settings-status">加载中…</p>
+      ) : items.length === 0 ? (
+        <p className="settings-server-readonly">尚未信任任何自定义证书。</p>
+      ) : (
+        <ul className="trusted-cert-list">
+          {items.map((item) => (
+            <li className="trusted-cert-item" key={item.origin}>
+              <div className="trusted-cert-main">
+                <code className="trusted-cert-origin">{item.origin}</code>
+                <span className="trusted-cert-meta">
+                  {item.subject === '' ? '未知主体' : item.subject}
+                  {item.expiresAt > 0 ? ` · 有效期至 ${new Date(item.expiresAt * 1000).toLocaleDateString()}` : ''}
+                </span>
+                <code className="trusted-cert-fingerprint">{item.fingerprint}</code>
+              </div>
+              <button
+                type="button"
+                className="settings-server-button"
+                disabled={revoking !== ''}
+                onClick={() => { void revoke(item.origin) }}
+              >
+                {revoking === item.origin ? '撤销中…' : '撤销'}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
 export function SettingsPage() {
   // null 表示还在加载；加载完成前不渲染开关，避免闪现默认值
   const [value, setValue] = useState<AppSettings | null>(null)
@@ -112,6 +207,7 @@ export function SettingsPage() {
       </header>
       {error !== '' && <p className="library-error">{error}</p>}
       <ServerSettingsCard />
+      <TrustedCertificatesCard />
       {value === null ? (
         <p className="settings-status">加载中…</p>
       ) : (

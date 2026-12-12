@@ -153,4 +153,36 @@ describe('应用设置页', () => {
       expect(setServerUrl).toHaveBeenCalledWith('http://127.0.0.1:9999')
     })
   })
+
+  it('TestTrustedCertificatesListAndRevoke', async () => {
+    // 设置页展示应用内已信任的证书；撤销后立即从列表移除
+    const origin = 'https://192.168.1.10:50700'
+    const listTrustedCertificates = vi.fn().mockResolvedValue([{
+      origin,
+      fingerprint: 'AA:BB:CC:DD',
+      subject: 'music-online-service',
+      issuer: 'music-online-service',
+      addedAt: '2026-12-12T08:00:00.000Z',
+      expiresAt: 2000000000,
+    }])
+    const revokeTrustedCertificate = vi.fn().mockResolvedValue({ ok: true })
+    window.mosDesktop = desktopWith({
+      getServerUrl: vi.fn().mockResolvedValue(origin),
+      listTrustedCertificates,
+      revokeTrustedCertificate,
+    })
+
+    render(<SettingsPage />)
+
+    expect(await screen.findByText(origin)).toBeInTheDocument()
+    expect(screen.getByText('AA:BB:CC:DD')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }))
+
+    await waitFor(() => {
+      expect(revokeTrustedCertificate).toHaveBeenCalledWith(origin)
+    })
+    await waitFor(() => {
+      expect(screen.queryByText(origin)).toBeNull()
+    })
+  })
 })

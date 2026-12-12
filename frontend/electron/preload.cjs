@@ -5,6 +5,9 @@ const { contextBridge, ipcRenderer } = require('electron')
 contextBridge.exposeInMainWorld('mosDesktop', {
   // 固定的桌面环境标记：前端据此做特性检测，Web 端不存在该对象
   isDesktop: true,
+  // 客户端产品版本与协议三元组：版本门禁据此与服务端协商，
+  // 旧版 preload 没有该字段时前端会提示客户端过旧
+  versionInfo: ipcRenderer.sendSync('app:version-info'),
   // 推送当前曲目与歌词行；主进程侧仅接受 'lyrics:update' 这一固定通道
   updateLyrics: (payload) => {
     ipcRenderer.send('lyrics:update', payload)
@@ -46,4 +49,8 @@ contextBridge.exposeInMainWorld('mosDesktop', {
   resetServerUrl: () => ipcRenderer.invoke('server:reset-url'),
   // 测试地址是否可访问：只探测、不保存，返回 { ok, message }
   testServerUrl: (url) => ipcRenderer.invoke('server:test-url', url),
+  // 读取应用内已信任的服务器证书（origin + SHA-256 指纹），供设置页展示
+  listTrustedCertificates: () => ipcRenderer.invoke('cert:list'),
+  // 撤销某个地址的证书信任；只改客户端本地记录，不影响系统钥匙串
+  revokeTrustedCertificate: (origin) => ipcRenderer.invoke('cert:revoke', origin),
 })
