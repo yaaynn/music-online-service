@@ -37,6 +37,12 @@ docker compose run --rm music-server -config /config/config.toml -adduser alice
 
 完整的配置说明、只读库、端口调整、升级、备份与排错见 [deploy/README.md](deploy/README.md)。
 
+## 插件
+
+服务支持 WASM 插件：插件在独立沙箱中运行，可通过受控能力下载外部音频并导入音乐库。侧栏「插件」页面提供启停、配置、日志与插件自定义页面入口，仓库内置一个默认停用的示例下载器。
+
+插件安装、清单字段、事件协议、REST API 与页面桥接的完整说明见 [PLUGINS.md](PLUGINS.md)。
+
 ## 打包 Windows 桌面客户端
 
 桌面客户端只连接已运行的服务（默认 `http://localhost:8080`，可用 `MOS_SERVER` 覆盖），不内置后端。
