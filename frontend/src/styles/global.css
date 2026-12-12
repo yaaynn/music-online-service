@@ -65,6 +65,73 @@ input {
   text-align: center;
 }
 
+/* 登录框与桌面端服务器设置共用的列容器 */
+.login-panel {
+  width: 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* 桌面端服务器设置折叠面板：闭合时只显示当前地址，展开后显示地址表单 */
+.login-server {
+  padding: 0 16px 14px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  font-size: 12px;
+}
+
+.login-server-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 0;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+/* 去掉浏览器默认的展开三角，保持与其他卡片一致的视觉 */
+.login-server-summary::-webkit-details-marker {
+  display: none;
+}
+
+/* 当前地址可能较长：单行省略，避免撑破登录卡宽度 */
+.login-server-current {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text);
+  font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 紧凑表单：输入框独占一行，三个按钮按两列排布 */
+.login-server .settings-server-controls {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: stretch;
+}
+
+.login-server .settings-server-input {
+  grid-column: 1 / -1;
+  width: 100%;
+  min-width: 0;
+}
+
+.login-server .settings-server-button {
+  width: 100%;
+  padding: 0 8px;
+}
+
+.login-server .settings-server-hint {
+  margin: 0 0 10px;
+  color: var(--color-text-muted);
+  line-height: 1.5;
+}
+
 .form-field {
   display: flex;
   flex-direction: column;
