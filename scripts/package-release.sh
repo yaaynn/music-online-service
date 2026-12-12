@@ -67,6 +67,26 @@ mkdir -p "$OUT_DIR"
 echo "==> 构建 Web 前端"
 (cd frontend && pnpm install --frozen-lockfile && pnpm build)
 
+# 发布包必须内嵌真实前端：占位页或缺失资源都会导致正式版白屏。
+# 这里在编译 Go 之前做硬校验，避免把坏包发出去。
+if ! grep -q '<div id="root"></div>' web/dist/index.html; then
+  echo "前端构建产物无效：web/dist/index.html 不是应用入口（仍是占位页）" >&2
+  exit 1
+fi
+missing_assets=0
+while IFS= read -r ref; do
+  # 去掉引号，映射到 web/dist 下的真实文件
+  ref="${ref//\"/}"
+  if [ ! -f "web/dist/${ref#/}" ]; then
+    echo "前端构建产物缺少资源：${ref}" >&2
+    missing_assets=1
+  fi
+done < <(grep -oE '"/assets/[^"]+"' web/dist/index.html || true)
+if [ "$missing_assets" = "1" ]; then
+  echo "前端构建产物不完整，已中止打包" >&2
+  exit 1
+fi
+
 # 插件 WASM 只需构建一次：产物 plugins/*/plugin.wasm 会复制进每个架构包，
 # 服务器端无需安装 Go 即可运行插件
 echo "==> 构建插件 WASM"

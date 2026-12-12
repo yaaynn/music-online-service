@@ -1,7 +1,7 @@
 // Electron 主进程：创建加载后端页面的桌面窗口，并提供托盘常驻、单实例、
 // 窗口尺寸记忆、安全导航限制与歌词桥接 IPC；桌面歌词窗由 lyrics-window.cjs 管理
 const path = require('node:path')
-const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, screen, globalShortcut, net } = require('electron')
+const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, screen, globalShortcut, net, dialog } = require('electron')
 const { loadSettings, updateSettings } = require('./settings.cjs')
 const { createLyricsWindowManager } = require('./lyrics-window.cjs')
 const { createLyricsSettingsWindowManager } = require('./lyrics-settings-window.cjs')
@@ -46,6 +46,8 @@ function describeNetworkError(error) {
   if (message.includes('ERR_CONNECTION_CLOSED')) return '连接被服务端关闭'
   if (message.includes('ERR_CONNECTION_RESET')) return '连接被重置'
   if (message.includes('ERR_INTERNET_DISCONNECTED')) return '本机网络未连接'
+  // HTTPS 证书类错误统一归为「证书不受信任」，提示用户去信任证书或改用 http
+  if (message.includes('ERR_CERT_')) return 'HTTPS 证书不受信任、已过期或与地址不匹配'
   return message === '' ? '未知网络错误' : message
 }
 
@@ -139,7 +141,57 @@ function isRecoverySender(event) {
     && event.sender === serverSettingsWindow.webContents
 }
 
-// 加载主窗口页面：失败只记录日志，不弹阻塞对话框
+// 主窗口加载失败对话框是否已显示：避免同一轮失败重复弹窗
+let loadFailureDialogVisible = false
+
+// 主窗口加载失败时不能只留一个白窗口：弹出原生对话框说明原因，
+// 并提供「重试 / 服务器地址… / 退出」三个出口。
+// 常见原因：服务未启动、地址填错、HTTPS 自签名证书未受信任。
+function showLoadFailure(errorDescription) {
+  if (isQuitting || loadFailureDialogVisible) return
+  loadFailureDialogVisible = true
+
+  const reason = describeNetworkError({ message: errorDescription })
+  // 证书错误额外给出可执行的下一步，避免用户只看到英文错误码
+  const certHint = /ERR_CERT_/.test(errorDescription)
+    ? '如果服务器使用自签名 HTTPS 证书，请先在系统中信任该证书；也可以在托盘菜单「服务器地址…」中改用 http 地址。'
+    : ''
+  const detail = [`服务器：${serverUrl}`, `原因：${reason}`, certHint]
+    .filter((line) => line !== '')
+    .join('\n\n')
+
+  const win = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : null
+  // 加载失败时 ready-to-show 可能不会触发，先显示窗口再挂对话框，
+  // 否则提示框会依附在一个不可见窗口上
+  if (win !== null && !win.isVisible()) win.show()
+
+  const options = {
+    type: 'error',
+    title: '无法打开页面',
+    message: '无法连接音乐服务',
+    detail,
+    buttons: ['重试', '服务器地址…', '退出'],
+    defaultId: 0,
+    cancelId: 2,
+    noLink: true,
+  }
+  const result = win !== null ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options)
+  result.then(({ response }) => {
+    loadFailureDialogVisible = false
+    if (isQuitting) return
+    if (response === 0) {
+      loadMainWindow()
+    } else if (response === 1) {
+      openServerSettings()
+    } else {
+      app.quit()
+    }
+  }).catch(() => {
+    loadFailureDialogVisible = false
+  })
+}
+
+// 加载主窗口页面：失败由 did-fail-load 统一提示，这里只记录日志。
 function loadMainWindow() {
   if (mainWindow === null || mainWindow.isDestroyed()) return
   mainWindow.loadURL(serverUrl).catch((error) => {
@@ -277,6 +329,42 @@ function createWindow() {
 
   // 安全：拒绝一切新窗口请求（外链打开浏览器不在本任务范围）
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+
+  // 页面主框架加载失败（服务未启动、地址错误、证书不受信）时给出可操作提示，
+  // 避免正式版只显示一个没有内容的白窗口；子资源失败不打断使用。
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (!isMainFrame) return
+    // -3 = ERR_ABORTED：主动重载或退出时的正常中断
+    if (errorCode === -3) return
+    // 只处理当前配置的服务地址，外部跳转失败不弹窗
+    if (typeof validatedURL === 'string' && validatedURL !== '' && !isSameOrigin(validatedURL)) return
+    showLoadFailure(errorDescription)
+  })
+
+  // 渲染进程崩溃或被系统回收时同样给出明确提示，允许用户手动重新加载
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    if (isQuitting) return
+    const win = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : null
+    const options = {
+      type: 'error',
+      title: '页面异常',
+      message: '页面进程异常退出',
+      detail: `原因：${details.reason}`,
+      buttons: ['重新加载', '退出'],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+    }
+    const result = win !== null ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options)
+    result.then(({ response }) => {
+      if (isQuitting) return
+      if (response === 0) {
+        mainWindow?.reload()
+      } else {
+        app.quit()
+      }
+    }).catch(() => {})
+  })
 
   // 关闭窗口不退出：隐藏到托盘，真正退出由托盘「退出」或应用菜单触发
   mainWindow.on('close', (event) => {
