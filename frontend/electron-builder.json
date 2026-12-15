@@ -2,6 +2,7 @@
   "$schema": "https://raw.githubusercontent.com/electron-userland/electron-builder/master/packages/app-builder-lib/scheme.json",
   "appId": "com.yaaynn.music-online-service",
   "productName": "家庭云音乐",
+  "afterPack": "scripts/after-pack.cjs",
   "directories": {
     "output": "release",
     "buildResources": "build"
@@ -14,7 +15,10 @@
     "icon": "build/icon.icns",
     "target": [
       "dmg"
-    ]
+    ],
+    "extendInfo": {
+      "NSLocalNetworkUsageDescription": "用于连接局域网内的家庭云音乐服务器。不访问局域网将无法加载音乐库与播放页面。"
+    }
   },
   "win": {
     "icon": "build/icon.ico",

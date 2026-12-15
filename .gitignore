@@ -16,6 +16,9 @@ web/dist/*
 # Electron 打包输出目录（electron-builder 生成，不入库）
 frontend/release/
 
+# 本地代码签名材料（自签名证书与私钥，仅本机使用，绝不入库）
+frontend/build/signing/
+
 # AI 文档目录（设计/计划等，按用户偏好排除版本控制）
 .docs/
 

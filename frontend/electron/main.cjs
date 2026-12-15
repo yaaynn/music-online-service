@@ -1,6 +1,7 @@
 // Electron 主进程：创建加载后端页面的桌面窗口，并提供托盘常驻、单实例、
 // 窗口尺寸记忆、安全导航限制与歌词桥接 IPC；桌面歌词窗由 lyrics-window.cjs 管理
 const path = require('node:path')
+const os = require('node:os')
 const tls = require('node:tls')
 const nodeNet = require('node:net')
 const { app, BrowserWindow, Tray, Menu, ipcMain, nativeImage, screen, globalShortcut, net, dialog, session } = require('electron')
@@ -20,6 +21,7 @@ const { parseCompat, formatCompat, negotiate, actionText } = require('./compat.c
 const { createLyricsWindowManager } = require('./lyrics-window.cjs')
 const { createLyricsSettingsWindowManager } = require('./lyrics-settings-window.cjs')
 const { readLyricsSettings, updateLyricsSettings } = require('./lyrics-settings.cjs')
+const { initLogging, writeLog, describeUnknownError, getLogFile } = require('./diagnostic-log.cjs')
 
 // 默认服务地址：本地 8080；环境变量 MOS_SERVER 仅作为首次启动的默认值
 const DEFAULT_SERVER_URL = 'http://localhost:8080'
@@ -56,7 +58,11 @@ function describeNetworkError(error) {
   if (message.includes('ERR_NAME_NOT_RESOLVED') || message.includes('ENOTFOUND')) return '无法解析主机名'
   if (message.includes('ERR_CONNECTION_REFUSED') || message.includes('ECONNREFUSED')) return '连接被拒绝，服务可能未启动'
   if (message.includes('ERR_CONNECTION_TIMED_OUT') || message.includes('ETIMEDOUT')) return '连接超时'
-  if (message.includes('ERR_ADDRESS_UNREACHABLE') || message.includes('EHOSTUNREACH') || message.includes('ENETUNREACH')) return '地址不可达'
+  // 局域网不可达：macOS 15 起应用访问局域网需要「本地网络」权限，
+  // 被拦时系统返回的是主机不可达而不是连接被拒，提示要指明这一点，避免误判为地址或证书问题
+  if (message.includes('ERR_ADDRESS_UNREACHABLE') || message.includes('EHOSTUNREACH') || message.includes('ENETUNREACH')) {
+    return '局域网地址不可达（可能是系统「本地网络」权限未开启）'
+  }
   if (message.includes('ERR_CONNECTION_CLOSED')) return '连接被服务端关闭'
   if (message.includes('ERR_CONNECTION_RESET') || message.includes('ECONNRESET')) return '连接被重置'
   if (message.includes('ERR_INTERNET_DISCONNECTED')) return '本机网络未连接'
@@ -478,6 +484,89 @@ function probeServerCertificate(target) {
   })
 }
 
+// 启动时的 Node 侧连通性对照探测：只建立 TCP（HTTPS 再加 TLS 握手），
+// 不触发证书信任弹窗，仅把结果写进诊断日志。
+// 与 Chromium 网络栈的加载结果对比，可区分「进程级网络被拦」与「网络栈/代理问题」。
+function probeServerConnectivity(target) {
+  return new Promise((resolve) => {
+    let url
+    try {
+      url = new URL(target)
+    } catch {
+      resolve({ ok: false, stage: 'parse', error: '地址格式错误' })
+      return
+    }
+    const isTls = url.protocol === 'https:'
+    const host = url.hostname
+    const port = Number(url.port || (isTls ? 443 : 80))
+    const startedAt = Date.now()
+    let settled = false
+    const finish = (result) => {
+      if (settled) return
+      settled = true
+      socket.destroy()
+      resolve({ host, port, isTls, elapsedMs: Date.now() - startedAt, ...result })
+    }
+    // IP 地址不发送 SNI；只有域名才设置 servername
+    const socket = isTls
+      ? tls.connect({
+        host,
+        port,
+        ...(nodeNet.isIP(host) === 0 ? { servername: host } : {}),
+        rejectUnauthorized: false,
+      })
+      : nodeNet.connect({ host, port })
+
+    socket.setTimeout(SERVER_TEST_TIMEOUT, () => {
+      finish({ ok: false, stage: 'timeout', error: 'ETIMEDOUT' })
+    })
+    socket.once('error', (error) => {
+      finish({ ok: false, stage: 'connect', ...describeUnknownError(error) })
+    })
+    if (isTls) {
+      socket.once('secureConnect', () => {
+        finish({
+          ok: true,
+          stage: 'secureConnect',
+          // authorized=false 表示证书未被系统信任；对照时用于排除证书因素
+          authorized: socket.authorized,
+          authorizationError: socket.authorizationError ? String(socket.authorizationError) : '',
+        })
+      })
+    } else {
+      socket.once('connect', () => {
+        finish({ ok: true, stage: 'connect' })
+      })
+    }
+  })
+}
+
+// 启动环境基线：记录版本、平台、联网状态、系统代理结论与 Node 侧直连结果。
+// 正式版从 Finder 启动时与终端环境不同（本地网络权限、系统代理），这几项是首要排查依据
+function logStartupEnvironment() {
+  writeLog('INFO', 'startup', {
+    appVersion: desktopVersion.appVersion,
+    compat: desktopVersion.compat,
+    packaged: app.isPackaged,
+    serverUrl,
+    platform: process.platform,
+    arch: process.arch,
+    osRelease: os.release(),
+    electron: process.versions.electron,
+    chrome: process.versions.chrome,
+    online: net.isOnline(),
+    logFile: getLogFile(),
+  })
+  // 系统代理结论：若返回 PROXY 且该代理不可用，Chromium 会报 ERR_ADDRESS_UNREACHABLE
+  session.defaultSession.resolveProxy(serverUrl)
+    .then((proxy) => { writeLog('INFO', 'proxy', { serverUrl, proxy }) })
+    .catch((error) => { writeLog('WARN', 'proxy-failed', describeUnknownError(error)) })
+  // Node 侧直连对照：与页面加载结果同时看，才能判断是网络被拦还是网络栈问题
+  probeServerConnectivity(serverUrl)
+    .then((result) => { writeLog('INFO', 'node-probe', result) })
+    .catch((error) => { writeLog('WARN', 'node-probe-failed', describeUnknownError(error)) })
+}
+
 // 主窗口加载失败对话框是否已显示：避免同一轮失败重复弹窗
 let loadFailureDialogVisible = false
 // 最近一次已提示过的版本组合：避免页面刷新/跳转时重复弹同一个版本提示
@@ -497,7 +586,13 @@ function showLoadFailure(errorDescription) {
   const certHint = /ERR_CERT_/.test(errorDescription)
     ? '如果服务器使用自签名 HTTPS 证书，请先在系统中信任该证书；也可以在托盘菜单「服务器地址…」中改用 http 地址。'
     : ''
-  const detail = [`服务器：${serverUrl}`, `原因：${reason}`, certHint]
+  // 局域网不可达时指向 macOS 的「本地网络」权限：这是正式版最常见的失败原因
+  const localNetworkHint = /ERR_ADDRESS_UNREACHABLE|EHOSTUNREACH|ENETUNREACH/.test(errorDescription)
+    ? '如果服务器在同一局域网内，请打开「系统设置 → 隐私与安全性 → 本地网络」，允许「家庭云音乐」访问，然后重新打开客户端。'
+    : ''
+  // 附带日志路径：正式版没有终端输出，出问题时可以直接把日志文件发出来定位
+  const logHint = getLogFile() === '' ? '' : `诊断日志：${getLogFile()}`
+  const detail = [`服务器：${serverUrl}`, `原因：${reason}`, certHint, localNetworkHint, logHint]
     .filter((line) => line !== '')
     .join('\n\n')
 
@@ -603,8 +698,12 @@ async function checkServerVersion() {
       noLink: true,
     })
     if (!isQuitting && result.response === 1) app.quit()
-  } catch {
-    // 网络失败由 did-fail-load 统一提示；版本检查本身静默跳过
+  } catch (error) {
+    // 网络失败由 did-fail-load 统一提示；这里把版本检查的失败原因也记进诊断日志
+    writeLog('WARN', 'version-check-failed', {
+      url: `${serverUrl}/api/version`,
+      ...describeUnknownError(error),
+    })
   } finally {
     clearTimeout(timer)
   }
@@ -613,9 +712,12 @@ async function checkServerVersion() {
 // 加载主窗口页面：失败由 did-fail-load 统一提示，这里只记录日志。
 function loadMainWindow() {
   if (mainWindow === null || mainWindow.isDestroyed()) return
+  writeLog('INFO', 'load-start', { serverUrl })
   mainWindow.loadURL(serverUrl).catch((error) => {
     // ERR_ABORTED 来自退出或重新加载时的正常中断，不属于故障
     if (error.code === 'ERR_ABORTED') return
+    // 诊断日志：loadURL 的 reject 与 did-fail-load 互为补充，两边都记便于比对
+    writeLog('ERROR', 'load-reject', { serverUrl, ...describeUnknownError(error) })
     console.error(`无法连接音乐服务（${serverUrl}）：${error.message}`)
   })
 }
@@ -752,12 +854,31 @@ function createWindow() {
   // 页面主框架加载失败（服务未启动、地址错误、证书不受信）时给出可操作提示，
   // 避免正式版只显示一个没有内容的白窗口；子资源失败不打断使用。
   mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    // 诊断日志：真实错误码优先记录，弹窗里只有翻译后的中文结论
+    writeLog(isMainFrame ? 'ERROR' : 'WARN', 'load-fail', {
+      errorCode,
+      errorDescription,
+      validatedURL,
+      isMainFrame,
+      serverUrl,
+    })
     if (!isMainFrame) return
     // -3 = ERR_ABORTED：主动重载或退出时的正常中断
     if (errorCode === -3) return
     // 只处理当前配置的服务地址，外部跳转失败不弹窗
     if (typeof validatedURL === 'string' && validatedURL !== '' && !isSameOrigin(validatedURL)) return
     showLoadFailure(errorDescription)
+  })
+
+  // 临时框架加载失败：能区分 DNS/连接阶段失败与页面渲染阶段失败，
+  // 只写日志不弹窗，避免与 did-fail-load 的提示重复
+  mainWindow.webContents.on('did-fail-provisional-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    writeLog(isMainFrame ? 'ERROR' : 'DEBUG', 'load-fail-provisional', {
+      errorCode,
+      errorDescription,
+      validatedURL,
+      isMainFrame,
+    })
   })
 
   // 页面加载成功后做一次版本协商：旧服务端没有 /api/version 时给出原生提示，
@@ -883,6 +1004,11 @@ if (!app.requestSingleInstanceLock()) {
 
   // 应用就绪：创建窗口/托盘/菜单，并注册白名单 IPC
   app.whenReady().then(() => {
+    // 诊断日志先初始化：后续任何网络事件都能落盘。
+    // 日志写在 userData/logs/main.log，正式版没有终端输出，这是唯一的排障依据
+    initLogging(app.getPath('userData'))
+    logStartupEnvironment()
+
     // 开发模式 Dock 图标：打包后由 .app bundle 内的 icns 提供，无需运行时设置；
     // 图标文件缺失时忽略，不影响应用启动
     if (process.platform === 'darwin' && !app.isPackaged && app.dock) {
