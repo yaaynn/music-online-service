@@ -1555,10 +1555,15 @@ a.tree-name:hover {
   color: var(--color-primary);
 }
 
-/* 曲目列表中的当前播放行：与队列面板同一强调色，切歌时由 useCurrentTrackScroll 滚入视野 */
-.library-track-current,
-.playlist-track-current,
-.favorites-track-current {
+/* 曲目列表中的当前播放行：与队列面板同一强调色，切歌时由 useCurrentTrackScroll 滚入视野。
+   必须用双类选择器：基础行样式（如 .library-track 的 background: transparent）写在文件后面，
+   单类选择器优先级相同会被覆盖，高亮背景不生效；同时覆盖 :hover，避免悬停时高亮消失 */
+.library-track.library-track-current,
+.playlist-track.playlist-track-current,
+.favorites-track.favorites-track-current,
+.library-track.library-track-current:hover,
+.playlist-track.playlist-track-current:hover,
+.favorites-track.favorites-track-current:hover {
   background: rgba(61, 111, 224, 0.1);
 }
 
