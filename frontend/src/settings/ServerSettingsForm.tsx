@@ -12,10 +12,12 @@ export function ServerSettingsForm({ compact = false }: { compact?: boolean }) {
   const api = typeof window !== 'undefined' ? window.mosDesktop : undefined
   const isDesktop = api?.isDesktop === true
 
-  // 输入框草稿：优先用当前页面来源作为初值，避免等待主进程回填时闪默认地址；
-  // 与生效地址分开，保存失败时保留用户输入
+  // 输入框草稿：桌面端留空，等主进程回填真实生效地址。
+  // 不能用 window.location.origin：桌面端页面来自内置资源的回环地址
+  // （http://127.0.0.1:<随机端口>），把它当服务器地址会直接连不上。
+  // Web 端没有桌面桥接，页面来源就是服务器地址，才用它
   const [draft, setDraft] = useState(
-    typeof window !== 'undefined' ? window.location.origin : DEFAULT_SERVER_URL,
+    typeof window === 'undefined' || isDesktop ? '' : window.location.origin,
   )
   const [busy, setBusy] = useState(false)
   // 测试连接进行中：与保存互不影响，但期间禁用重复测试

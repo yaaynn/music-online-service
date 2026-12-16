@@ -73,8 +73,9 @@ describe('LoginPage', () => {
     const user = userEvent.setup()
     renderWithProviders(<LoginPage />, { route: '/login', user: null })
 
-    // 摘要展示当前页面来源，点击后展开桌面端服务器设置
-    expect(await screen.findByText(window.location.origin)).toBeInTheDocument()
+    // 摘要展示主进程持有的真实服务器地址（不是内置页面的回环来源），点击后展开桌面端服务器设置
+    expect(await screen.findByText('http://localhost:8080')).toBeInTheDocument()
+    expect(screen.queryByText(window.location.origin)).toBeNull()
     await user.click(screen.getByText('服务器设置'))
 
     const input = await screen.findByRole('textbox', { name: '服务器地址' })

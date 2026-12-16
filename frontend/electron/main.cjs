@@ -747,10 +747,25 @@ function loadMainWindow() {
   })
 }
 
+// 确认当前 https 服务器证书是否已放行：已信任直接通过，
+// 首次启动或换到新地址时走与「测试连接」相同的 TLS 探测与弹窗流程。
+//
+// 必须在任何 /api 代理请求之前调用：Chromium 会缓存「证书错误」结论，
+// 先失败一次再信任证书，同进程内后续请求仍然被挡（页面能打开但接口全挂）。
+async function ensureServerCertificateReady() {
+  if (!serverUrl.startsWith('https://')) return
+  const result = await probeServerCertificate(serverUrl)
+  writeLog(result.ok ? 'INFO' : 'WARN', 'server-certificate-probe', {
+    serverUrl,
+    ok: result.ok,
+    message: result.message,
+  })
+}
+
 // 应用新的服务器地址：持久化后关闭所有依赖旧地址的窗口，再重载主窗口。
 // 歌词窗/搜索窗/歌词设置窗都按新地址在下次打开时重建。
 // 地址未变化时也重载主窗口：设置页的「保存」同时充当连接失败后的重试入口。
-function applyServerUrl(next) {
+async function applyServerUrl(next) {
   const changed = next !== serverUrl
   serverUrl = next
   updateSettings({ serverUrl: next })
@@ -758,6 +773,8 @@ function applyServerUrl(next) {
     lyricsManager?.disposeAll()
     lyricsSettingsWindow?.destroy()
   }
+  // 先确认证书再加载页面：页面一加载就会打 /api，证书没放行会让首个请求失败并被缓存
+  await ensureServerCertificateReady()
   loadMainWindow()
 }
 
@@ -1005,7 +1022,7 @@ function createMenu() {
     label: '服务器',
     submenu: [
       { label: '服务器地址…', click: openServerSettings },
-      { label: '重置为 localhost:8080', click: () => { applyServerUrl(DEFAULT_SERVER_URL) } },
+      { label: '重置为 localhost:8080', click: () => { void applyServerUrl(DEFAULT_SERVER_URL) } },
     ],
   })
   template.push({
@@ -1082,6 +1099,10 @@ if (!app.requestSingleInstanceLock()) {
     // 已按指纹信任的证书直接放行，其余交给 Chromium 与证书确认弹窗
     installCertificateVerification()
 
+    // 首个 /api 代理请求之前先确认 https 证书：未信任时弹窗，信任后再放行请求，
+    // 否则 Chromium 会把「证书错误」缓存到进程结束（现象：页面能开、接口全 502）
+    await ensureServerCertificateReady()
+
     // 启动内置页面的本地回环服务：必须在创建窗口前完成，页面加载依赖它的地址。
     // 界面资源优先取热更新缓存（已逐文件校验、版本更高），没有缓存时用 asar 内的 dist
     // （打包前由 scripts/sync-dist.cjs 同步）。资源缺失时（开发模式未构建前端）跳过，
@@ -1152,7 +1173,7 @@ if (!app.requestSingleInstanceLock()) {
           error: '请输入有效地址，例如 http://192.168.1.10:8080（不支持路径、查询串与账号密码）',
         }
       }
-      setImmediate(() => { applyServerUrl(next) })
+      setImmediate(() => { void applyServerUrl(next) })
       return { ok: true, url: next }
     })
     // 恢复默认地址：与保存使用同一套校验与生效流程
@@ -1160,7 +1181,7 @@ if (!app.requestSingleInstanceLock()) {
       if (!isTrustedSender(event) && !isRecoverySender(event)) {
         return { ok: false, error: '无权修改服务器地址' }
       }
-      setImmediate(() => { applyServerUrl(DEFAULT_SERVER_URL) })
+      setImmediate(() => { void applyServerUrl(DEFAULT_SERVER_URL) })
       return { ok: true, url: DEFAULT_SERVER_URL }
     })
     // 测试连接：只探测输入地址，不保存、不影响当前连接。
