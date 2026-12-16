@@ -18,6 +18,17 @@ import (
 //go:embed all:dist
 var distFS embed.FS
 
+// distSub 是以 dist 为根的只读文件系统，静态托管与热更新下发共用：
+// 站点根按它服务页面，/client-update/ 按它下发可更新的构建产物。
+// embed 的子目录必然存在，fs.Sub 仅在根不存在时报错，理论不可达。
+var distSub = func() fs.FS {
+	sub, err := fs.Sub(distFS, "dist")
+	if err != nil {
+		panic(err)
+	}
+	return sub
+}()
+
 // assetsPrefix 是前端构建产物的哈希资源目录：
 // 该目录下的文件名带内容哈希，可长期缓存；缺失时必须返回 404，
 // 不能回退 index.html，否则浏览器会把 HTML 当成 JS 执行导致白屏。
@@ -42,15 +53,9 @@ func cacheControlFor(name string) string {
 // 装配方保证 /api 开头的请求不会到达本处理器（main 中 /api/ 前缀已抢先注册）；
 // 收到未知请求一律 404（index.html 缺失属包资产损坏，理论不可达）。
 func Handler() http.Handler {
-	// 以 dist 为子树根：后续路径相对 dist 解析，embed 产物对外即站点根
-	dist, err := fs.Sub(distFS, "dist")
-	if err != nil {
-		// embed 的子目录必然存在，fs.Sub 仅在根不存在时报错，理论不可达
-		panic(err)
-	}
 	// 经 http.FS 包装后 Open 返回 http.File（自带 Seek），
 	// 可直接交给 http.ServeContent 处理
-	hfs := http.FS(dist)
+	hfs := http.FS(distSub)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// 清洗 URL 路径并去掉开头斜杠，得到 dist 内的目标文件名

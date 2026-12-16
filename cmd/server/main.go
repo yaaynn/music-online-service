@@ -63,6 +63,7 @@ func main() {
 //   - 其余全部 API（files/trash/upload/media/auth 的 logout/me）注册到子 mux，
 //     整体经 auth.RequireAuth 挂到根 mux 的 /api/ 前缀（Go 1.22 路由按特异性匹配，
 //     精确模式优先于前缀模式，login 不受 /api/ 鉴权拦截）；
+//   - /client-update/ 前缀由 web.UpdateHandler 下发客户端前端热更新清单与文件（免鉴权）；
 //   - 其余路径交给 web.Handler（embed 静态资源 + SPA fallback）。
 func run(configPath string) error {
 	// 配置加载：空 jwt_secret 会在此时读取或生成落盘
@@ -262,6 +263,9 @@ func run(configPath string) error {
 	if pluginMgr != nil {
 		mux.Handle("/plugin-ui/", pluginMgr.UIHandler())
 	}
+	// 客户端前端热更新：清单与文件同样不经过鉴权（客户端登录前就要判断是否更新），
+	// 前缀比 "/" 更具体，Go 1.22 路由会优先匹配，不会被站点静态资源吞掉
+	mux.Handle("/client-update/", web.UpdateHandler())
 	// 其余路径交给静态资源服务（embed 前端 + SPA 回退）
 	mux.Handle("/", web.Handler())
 

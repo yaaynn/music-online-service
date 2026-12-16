@@ -22,6 +22,7 @@ const { createLyricsWindowManager } = require('./lyrics-window.cjs')
 const { createLyricsSettingsWindowManager } = require('./lyrics-settings-window.cjs')
 const { readLyricsSettings, updateLyricsSettings } = require('./lyrics-settings.cjs')
 const { createAppServer } = require('./app-server.cjs')
+const { resolveActiveDist, downloadClientUpdate } = require('./hot-update.cjs')
 const { initLogging, writeLog, describeUnknownError, getLogFile } = require('./diagnostic-log.cjs')
 
 // 默认服务地址：本地 8080；环境变量 MOS_SERVER 仅作为首次启动的默认值
@@ -1082,10 +1083,24 @@ if (!app.requestSingleInstanceLock()) {
     installCertificateVerification()
 
     // 启动内置页面的本地回环服务：必须在创建窗口前完成，页面加载依赖它的地址。
-    // 内置资源位于 asar 根目录的 dist/（打包前由 scripts/sync-dist.cjs 同步）。
-    // 资源缺失时（开发模式未构建前端）跳过，回退到服务端下发页面
+    // 界面资源优先取热更新缓存（已逐文件校验、版本更高），没有缓存时用 asar 内的 dist
+    // （打包前由 scripts/sync-dist.cjs 同步）。资源缺失时（开发模式未构建前端）跳过，
+    // 回退到服务端下发页面
+    const updateRoot = path.join(app.getPath('userData'), 'client-update')
+    const bundledDistDir = path.join(__dirname, '..', 'dist')
+    const activeDist = resolveActiveDist({
+      updateRoot,
+      bundledDir: bundledDistDir,
+      // 内置前端版本即客户端版本（发布脚本保证两者一致）：
+      // 重装成更高版本后，旧缓存自动失效
+      bundledVersion: desktopVersion.appVersion,
+      log: writeLog,
+    })
+    if (activeDist.version !== '') {
+      writeLog('INFO', 'client-update-active', { version: activeDist.version, dir: activeDist.dir })
+    }
     appServer = createAppServer({
-      distDir: path.join(__dirname, '..', 'dist'),
+      distDir: activeDist.dir,
       getServerUrl: () => serverUrl,
       log: (level, event, data) => writeLog(level, event, data),
     })
@@ -1098,6 +1113,25 @@ if (!app.requestSingleInstanceLock()) {
     createWindow()
     createTray()
     createMenu()
+
+    // 后台检查服务端是否下发了更新的前端：下载并校验成功后不切换界面，
+    // 下次启动由 resolveActiveDist 选中，避免刷新页面打断正在播放的音乐。
+    // 内置资源缺失（开发模式）或服务端不支持该接口时自动跳过，不影响正常使用
+    if (appOrigin !== '') {
+      void downloadClientUpdate({
+        serverUrl,
+        updateRoot,
+        currentVersion: activeDist.version !== '' ? activeDist.version : desktopVersion.appVersion,
+        compat: desktopVersion.compat,
+        log: writeLog,
+      }).then((result) => {
+        if (result.updated) {
+          writeLog('INFO', 'client-update-downloaded', { version: result.version, dir: result.dir })
+        } else {
+          writeLog('DEBUG', 'client-update-skipped', { reason: result.reason })
+        }
+      })
+    }
 
     // 服务器地址读取：主窗口设置页与本地恢复窗共用；返回当前生效地址
     ipcMain.handle('server:get-url', (event) => {
