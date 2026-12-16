@@ -25,15 +25,20 @@ OUT_DIR="${OUT_DIR:-bin/upgrade}"
 # 支持的架构与完整包保持一致
 ARCHES=(amd64 arm64 armv7)
 
-# 正式版本号必须与三处版本文件一致，避免升级包与客户端协议错配
+# 与完整包一致的三类版本校验：
+# 服务端版本与 VERSION 对齐，客户端两处彼此对齐（允许先行发版），协议版本两端必须相同
 if [[ "$VERSION_NUM" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   META_VERSION=$(node -p "require('./internal/version/version.json').appVersion")
   FRONTEND_VERSION=$(node -p "require('./frontend/package.json').version")
   ELECTRON_VERSION=$(node -p "require('./frontend/electron/version.json').appVersion")
   META_COMPAT=$(node -p "require('./internal/version/version.json').compat")
   ELECTRON_COMPAT=$(node -p "require('./frontend/electron/version.json').compat")
-  if [ "$VERSION_NUM" != "$META_VERSION" ] || [ "$VERSION_NUM" != "$FRONTEND_VERSION" ] || [ "$VERSION_NUM" != "$ELECTRON_VERSION" ]; then
-    echo "版本号不一致：VERSION=$VERSION_NUM，服务端=$META_VERSION，前端=$FRONTEND_VERSION，客户端=$ELECTRON_VERSION" >&2
+  if [ "$VERSION_NUM" != "$META_VERSION" ]; then
+    echo "服务端版本不一致：VERSION=$VERSION_NUM，服务端=$META_VERSION" >&2
+    exit 1
+  fi
+  if [ "$FRONTEND_VERSION" != "$ELECTRON_VERSION" ]; then
+    echo "客户端版本不一致：前端=$FRONTEND_VERSION，桌面壳=$ELECTRON_VERSION" >&2
     exit 1
   fi
   if [ "$META_COMPAT" != "$ELECTRON_COMPAT" ]; then

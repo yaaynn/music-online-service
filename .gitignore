@@ -16,6 +16,9 @@ web/dist/*
 # Electron 打包输出目录（electron-builder 生成，不入库）
 frontend/release/
 
+# 客户端内置前端副本（打包前由 scripts/sync-dist.cjs 从 web/dist 复制，不入库）
+frontend/dist/
+
 # 本地代码签名材料（自签名证书与私钥，仅本机使用，绝不入库）
 frontend/build/signing/
 

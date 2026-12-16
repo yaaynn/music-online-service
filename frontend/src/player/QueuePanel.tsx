@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { usePlayer } from './PlayerContext'
+import { useCurrentTrackScroll } from './useCurrentTrackScroll'
 import { Button } from '../components/Button'
 // 时间格式化改为共享实现（与底部播放条同一套 mm:ss 规则）
 import { formatTime } from './formatTime'
@@ -20,6 +21,8 @@ export function QueuePanel() {
   const closeRef = useRef<HTMLButtonElement | null>(null)
   // 打开前的焦点元素：关闭时恢复，避免焦点丢失到 document.body
   const previousFocusRef = useRef<HTMLElement | null>(null)
+  // 队列列表容器引用：切歌时用于把当前项滚动到可视区
+  const listRef = useRef<HTMLUListElement | null>(null)
 
   // 打开/关闭时的焦点转移：打开记下原焦点并聚焦关闭按钮，关闭（含卸载）时恢复原焦点
   useEffect(() => {
@@ -84,6 +87,10 @@ export function QueuePanel() {
       first.focus()
     }
   }
+
+  // 切歌或队列变化时把当前播放项滚动到可视区。
+  // 必须在下方条件 return 之前调用，保证每次渲染的 Hook 数量一致
+  useCurrentTrackScroll(listRef, current?.path ?? null, queue, queueOpen)
 
   // 面板关闭时不渲染任何内容（包括遮罩）
   if (!queueOpen) return null
@@ -170,7 +177,7 @@ export function QueuePanel() {
         {queue.length === 0 ? (
           <p className="queue-empty">当前播放列表是空的</p>
         ) : (
-          <ul className="queue-list">
+          <ul className="queue-list" ref={listRef}>
             {queue.map((track, i) => {
               // 展示用的标题与歌手：标签缺失时回退文件名与"未知歌手"
               const title = track.media?.title || track.name
@@ -181,6 +188,8 @@ export function QueuePanel() {
                 <li
                   key={`${track.path}-${i}`}
                   className={`queue-item${i === currentIndex ? ' queue-item-current' : ''}`}
+                  // 供 useCurrentTrackScroll 定位当前行
+                  data-current-track={i === currentIndex ? 'true' : undefined}
                 >
                   {/* 批量选择：与主按钮同级，避免把复选框嵌进按钮 */}
                   <input

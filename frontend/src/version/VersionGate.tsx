@@ -1,5 +1,5 @@
 // 版本门禁：读取服务端 /api/version，与前端/桌面客户端协议双向比对。
-// 兼容时只提示版本差异；真正不兼容时展示阻断页并说明该升级哪一端。
+// 只看协议是否兼容：协议兼容时即使产品版本不同也不提示；协议不兼容才展示阻断页并说明该升级哪一端。
 import { useEffect, useState, type ReactNode } from 'react'
 import type { DesktopVersionInfo } from '../player/desktop'
 import {
@@ -115,8 +115,6 @@ export function VersionGate({ children }: { children: ReactNode }) {
               clientVersion: shell.appVersion,
               serverVersion: state.info.appVersion,
             }
-          } else if (shell.appVersion !== state.info.appVersion) {
-            banners.push(`客户端 ${shell.appVersion} / 服务端 ${state.info.appVersion}，版本不同但协议兼容。`)
           }
         }
       }

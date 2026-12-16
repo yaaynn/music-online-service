@@ -28,9 +28,11 @@ OUT_DIR="${OUT_DIR:-bin/release}"
 # 支持的架构：amd64 覆盖 Intel/AMD，arm64 覆盖 ARM64/鲲鹏/昇腾/64 位树莓派，armv7 覆盖 32 位 ARM
 ARCHES=(amd64 arm64 armv7)
 
-# 正式版本号必须与三处版本文件一致：
-# internal/version/version.json（Go 服务端）、frontend/package.json（桌面客户端）、
-# frontend/electron/version.json（客户端协议副本）。
+# 发布包对应三类版本，校验规则分开处理：
+#   - 服务端软件版本：VERSION 必须与 internal/version/version.json 一致
+#   - 客户端软件版本：frontend/package.json 与 frontend/electron/version.json 必须彼此一致，
+#     但允许与服务端不同（客户端可先行发版，服务端代码未动时不必跟着升版本）
+#   - 协议版本：两端 compat 必须相同，接口契约错配会直接阻断
 # 非数字版本（如 dev、git describe 的 -dirty 后缀）跳过强制校验，仅用于本地试跑。
 VERSION_NUM="${VERSION#v}"
 if [[ "$VERSION_NUM" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -39,13 +41,21 @@ if [[ "$VERSION_NUM" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   ELECTRON_VERSION=$(node -p "require('./frontend/electron/version.json').appVersion")
   META_COMPAT=$(node -p "require('./internal/version/version.json').compat")
   ELECTRON_COMPAT=$(node -p "require('./frontend/electron/version.json').compat")
-  if [ "$VERSION_NUM" != "$META_VERSION" ] || [ "$VERSION_NUM" != "$FRONTEND_VERSION" ] || [ "$VERSION_NUM" != "$ELECTRON_VERSION" ]; then
-    echo "版本号不一致：VERSION=$VERSION_NUM，服务端=$META_VERSION，前端=$FRONTEND_VERSION，客户端=$ELECTRON_VERSION" >&2
+  if [ "$VERSION_NUM" != "$META_VERSION" ]; then
+    echo "服务端版本不一致：VERSION=$VERSION_NUM，服务端=$META_VERSION" >&2
+    exit 1
+  fi
+  if [ "$FRONTEND_VERSION" != "$ELECTRON_VERSION" ]; then
+    echo "客户端版本不一致：前端=$FRONTEND_VERSION，桌面壳=$ELECTRON_VERSION" >&2
     exit 1
   fi
   if [ "$META_COMPAT" != "$ELECTRON_COMPAT" ]; then
     echo "协议版本不一致：服务端=$META_COMPAT，客户端=$ELECTRON_COMPAT" >&2
     exit 1
+  fi
+  # 客户端先行发版属于正常情况：只提示，不阻断
+  if [ "$VERSION_NUM" != "$FRONTEND_VERSION" ]; then
+    echo "提示：服务端 $VERSION_NUM 与客户端 $FRONTEND_VERSION 版本不同，协议 $META_COMPAT 一致，允许发布" >&2
   fi
 fi
 

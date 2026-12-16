@@ -1,6 +1,6 @@
 // 歌单页面：/playlists 列表页（新建/重命名/删除）与 /playlists/:id 详情页（播放全部/加曲/移曲）。
 // 所有变更成功后重新拉取数据，保证与服务端一致；错误直接展示后端中文消息。
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { errorMessage } from '../api/client'
@@ -19,6 +19,7 @@ import { playlistItemToTrack } from './queue'
 import { notifyPlaylistsChanged, usePlaylistsChanged } from './events'
 import { useFilesChanged } from '../files/events'
 import { usePlayer } from '../player/PlayerContext'
+import { useCurrentTrackScroll } from '../player/useCurrentTrackScroll'
 import { Button } from '../components/Button'
 
 // 名称前端校验：与后端保持一致（去空白后 1–50 字符），减少无效请求
@@ -308,7 +309,7 @@ export function PlaylistDetailPage() {
   const [error, setError] = useState('')
   // 正在移除的条目 ID（用于禁用按钮）
   const [removingId, setRemovingId] = useState<number | null>(null)
-  const { play } = usePlayer()
+  const { play, current } = usePlayer()
 
   // 详情加载：ID 非法时直接按不存在处理，不发出请求
   const load = useCallback(async () => {
@@ -342,6 +343,13 @@ export function PlaylistDetailPage() {
     () => (detail === null ? [] : detail.items.map(playlistItemToTrack)),
     [detail],
   )
+
+  // 歌单列表容器：切歌时用于把当前行滚动到可视区
+  const listRef = useRef<HTMLDivElement | null>(null)
+  // 当前曲在歌单中的下标；同一曲目重复加入时以第一个为准
+  const currentIndex = current === null ? -1 : queue.findIndex((t) => t.path === current.path)
+  // 切歌或歌单数据变化后，最小幅度滚动到当前行
+  useCurrentTrackScroll(listRef, current?.path ?? null, queue)
 
   // 移除条目：成功后用最新详情替换本地状态
   const remove = async (itemId: number) => {
@@ -388,12 +396,16 @@ export function PlaylistDetailPage() {
               这个歌单还没有歌曲，去 <Link to="/library">音乐库</Link> 添加吧
             </p>
           ) : (
-            <div className="playlist-track-list">
+            <div className="playlist-track-list" ref={listRef}>
               {detail.items.map((item, index) => {
                 // 展示标题优先用标签标题，缺失时回退文件名
                 const title = item.title || item.name
                 return (
-                  <div className="playlist-track" key={item.id}>
+                  <div
+                    className={`playlist-track${index === currentIndex ? ' playlist-track-current' : ''}`}
+                    key={item.id}
+                    data-current-track={index === currentIndex ? 'true' : undefined}
+                  >
                     {/* 主按钮：从该曲开始播放整份歌单 */}
                     <button
                       type="button"

@@ -1555,6 +1555,20 @@ a.tree-name:hover {
   color: var(--color-primary);
 }
 
+/* 曲目列表中的当前播放行：与队列面板同一强调色，切歌时由 useCurrentTrackScroll 滚入视野 */
+.library-track-current,
+.playlist-track-current,
+.favorites-track-current {
+  background: rgba(61, 111, 224, 0.1);
+}
+
+/* 当前播放行的序号使用主色，便于在长列表中快速定位 */
+.library-track-current .library-track-index,
+.playlist-track-current .playlist-track-index,
+.favorites-track-current .playlist-track-index {
+  color: var(--color-primary);
+}
+
 /* 主按钮：横向排布序号/标题/歌手/时长 */
 .queue-item-main {
   flex: 1;

@@ -21,6 +21,7 @@ const { parseCompat, formatCompat, negotiate, actionText } = require('./compat.c
 const { createLyricsWindowManager } = require('./lyrics-window.cjs')
 const { createLyricsSettingsWindowManager } = require('./lyrics-settings-window.cjs')
 const { readLyricsSettings, updateLyricsSettings } = require('./lyrics-settings.cjs')
+const { createAppServer } = require('./app-server.cjs')
 const { initLogging, writeLog, describeUnknownError, getLogFile } = require('./diagnostic-log.cjs')
 
 // 默认服务地址：本地 8080；环境变量 MOS_SERVER 仅作为首次启动的默认值
@@ -47,6 +48,9 @@ function normalizeServerUrl(raw) {
 let serverUrl = normalizeServerUrl(loadSettings().serverUrl)
   || normalizeServerUrl(process.env.MOS_SERVER)
   || DEFAULT_SERVER_URL
+
+// 内置页面的本地回环服务实例：启动后提供客户端自带的前端资源并转发 /api
+let appServer = null
 
 // 连接测试超时（毫秒）：无响应在这一时限后判定为不可达
 const SERVER_TEST_TIMEOUT = 5000
@@ -161,10 +165,26 @@ function isSameOrigin(targetUrl) {
   }
 }
 
-// 校验 IPC 发送方：只接受来自服务器同源页面的调用，其余来源直接丢弃
+// 内置页面所在的本地回环源（http://127.0.0.1:<端口>）；
+// 内嵌前端未启动时为空串，此时回退到服务端下发页面
+let appOrigin = ''
+
+// 判断目标 URL 是否指向客户端内置页面
+function isAppOrigin(targetUrl) {
+  if (appOrigin === '') return false
+  try {
+    return new URL(targetUrl).origin === appOrigin
+  } catch {
+    return false
+  }
+}
+
+// 校验 IPC 发送方：内置页面只接受主窗口自身；
+// 回退模式下仍按服务器同源判断，其余来源直接丢弃
 function isTrustedSender(event) {
+  if (mainWindow !== null && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents) return true
   const frameUrl = event.senderFrame?.url
-  return typeof frameUrl === 'string' && isSameOrigin(frameUrl)
+  return typeof frameUrl === 'string' && (isAppOrigin(frameUrl) || isSameOrigin(frameUrl))
 }
 
 // 判断是否来自本地服务器地址恢复窗（file:// 页面，不属于服务器同源）
@@ -709,16 +729,20 @@ async function checkServerVersion() {
   }
 }
 
-// 加载主窗口页面：失败由 did-fail-load 统一提示，这里只记录日志。
+// 加载主窗口页面：内置页面优先，异常时回退到服务端下发页面。
+// 失败由 did-fail-load 统一提示，这里只记录日志。
 function loadMainWindow() {
   if (mainWindow === null || mainWindow.isDestroyed()) return
-  writeLog('INFO', 'load-start', { serverUrl })
-  mainWindow.loadURL(serverUrl).catch((error) => {
+  // 内置前端由本地回环服务提供，/api 请求由该服务转发到当前服务器；
+  // 未构建内置资源时（开发模式）仍加载服务端页面
+  const pageUrl = appOrigin !== '' ? `${appOrigin}/` : serverUrl
+  writeLog('INFO', 'load-start', { serverUrl, pageUrl })
+  mainWindow.loadURL(pageUrl).catch((error) => {
     // ERR_ABORTED 来自退出或重新加载时的正常中断，不属于故障
     if (error.code === 'ERR_ABORTED') return
     // 诊断日志：loadURL 的 reject 与 did-fail-load 互为补充，两边都记便于比对
-    writeLog('ERROR', 'load-reject', { serverUrl, ...describeUnknownError(error) })
-    console.error(`无法连接音乐服务（${serverUrl}）：${error.message}`)
+    writeLog('ERROR', 'load-reject', { serverUrl, pageUrl, ...describeUnknownError(error) })
+    console.error(`无法加载页面（${pageUrl}）：${error.message}`)
   })
 }
 
@@ -838,10 +862,10 @@ function createWindow() {
     mainWindow?.show()
   })
 
-  // 安全：页面只允许在当前服务器同源范围内导航；
+  // 安全：页面只允许在客户端内置页面或当前服务器同源范围内导航；
   // will-navigate 覆盖页面内跳转，will-redirect 覆盖服务端 302 等重定向（否则可被导向远程站点）
   const guardNavigation = (event, targetUrl) => {
-    if (!isSameOrigin(targetUrl)) {
+    if (!isAppOrigin(targetUrl) && !isSameOrigin(targetUrl)) {
       event.preventDefault()
     }
   }
@@ -865,8 +889,8 @@ function createWindow() {
     if (!isMainFrame) return
     // -3 = ERR_ABORTED：主动重载或退出时的正常中断
     if (errorCode === -3) return
-    // 只处理当前配置的服务地址，外部跳转失败不弹窗
-    if (typeof validatedURL === 'string' && validatedURL !== '' && !isSameOrigin(validatedURL)) return
+    // 只处理内置页面或当前配置的服务地址，外部跳转失败不弹窗
+    if (typeof validatedURL === 'string' && validatedURL !== '' && !isAppOrigin(validatedURL) && !isSameOrigin(validatedURL)) return
     showLoadFailure(errorDescription)
   })
 
@@ -1003,7 +1027,7 @@ if (!app.requestSingleInstanceLock()) {
   })
 
   // 应用就绪：创建窗口/托盘/菜单，并注册白名单 IPC
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     // 诊断日志先初始化：后续任何网络事件都能落盘。
     // 日志写在 userData/logs/main.log，正式版没有终端输出，这是唯一的排障依据
     initLogging(app.getPath('userData'))
@@ -1056,6 +1080,20 @@ if (!app.requestSingleInstanceLock()) {
     // 先在默认会话上安装证书校验钩子，再创建窗口：
     // 已按指纹信任的证书直接放行，其余交给 Chromium 与证书确认弹窗
     installCertificateVerification()
+
+    // 启动内置页面的本地回环服务：必须在创建窗口前完成，页面加载依赖它的地址。
+    // 内置资源位于 asar 根目录的 dist/（打包前由 scripts/sync-dist.cjs 同步）。
+    // 资源缺失时（开发模式未构建前端）跳过，回退到服务端下发页面
+    appServer = createAppServer({
+      distDir: path.join(__dirname, '..', 'dist'),
+      getServerUrl: () => serverUrl,
+      log: (level, event, data) => writeLog(level, event, data),
+    })
+    if (appServer.hasAssets()) {
+      appOrigin = await appServer.start()
+    } else {
+      writeLog('WARN', 'app-server-skipped', { reason: '内置前端资源缺失' })
+    }
 
     createWindow()
     createTray()
@@ -1203,6 +1241,9 @@ if (!app.requestSingleInstanceLock()) {
     // 设置窗同样需要销毁；设置已在每次修改时落盘，无需额外保存
     lyricsSettingsWindow?.destroy()
     lyricsSettingsWindow = null
+    // 关闭内置页面的本地服务，避免退出时残留监听端口
+    void appServer?.close()
+    appServer = null
   })
 
   // 窗口全部关闭：本应用以托盘为常驻入口，所有平台都不退出

@@ -28,7 +28,7 @@ export const server = setupServer(
   // 版本协商：默认与当前前端/客户端协议一致，避免 App 级测试出现未处理请求
   http.get('*/api/version', () =>
     HttpResponse.json({
-      appVersion: '0.1.3',
+      appVersion: '0.1.4',
       compat: { current: 1, max: 1, min: 1 },
       compatCode: '1.1.1',
       capabilities: ['plugins', 'version-negotiation'],
