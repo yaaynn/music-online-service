@@ -4,6 +4,10 @@
 import { useEffect, useState } from 'react'
 import type { LyricsConfig } from './lyricsBridge'
 
+// 字号区间：与主进程 lyrics-settings.cjs 的 MIN_FONT_SIZE / MAX_FONT_SIZE 保持一致
+const MIN_FONT_SIZE = 12
+const MAX_FONT_SIZE = 200
+
 // 字体族选项：值必须与主进程 lyrics-settings.cjs 的白名单一致
 const FONT_FAMILY_OPTIONS: Array<{ value: LyricsConfig['fontFamily']; label: string }> = [
   { value: 'system', label: '系统默认' },
@@ -53,6 +57,8 @@ const TOGGLE_ITEMS: Array<{
 export function DesktopLyricsSettingsPage() {
   // 当前配置：null 表示尚未读取完成
   const [config, setConfig] = useState<LyricsConfig | null>(null)
+  // 字号输入框草稿：输入过程中允许空串等中间状态，失焦/回车时再校验提交
+  const [fontDraft, setFontDraft] = useState('')
   // 错误提示：无桌面桥或读写失败时展示，不阻塞页面其余部分
   const [error, setError] = useState('')
 
@@ -92,6 +98,25 @@ export function DesktopLyricsSettingsPage() {
       .catch(() => { setError('保存设置失败') })
   }
 
+  // 字号配置变化时同步输入框草稿：滑杆拖动、主进程回填或切换配置都以生效值为准
+  useEffect(() => {
+    if (config !== null) setFontDraft(String(config.fontSize))
+  }, [config?.fontSize])
+
+  // 提交手动输入的字号：非法内容回退当前值，越界值收敛到 12~200 后取整；
+  // 与当前值相同则不重复提交，避免无效请求
+  const commitFontSize = () => {
+    if (config === null) return
+    const value = Number(fontDraft.trim())
+    if (fontDraft.trim() === '' || !Number.isFinite(value)) {
+      setFontDraft(String(config.fontSize))
+      return
+    }
+    const clamped = Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, Math.round(value)))
+    setFontDraft(String(clamped))
+    if (clamped !== config.fontSize) update({ fontSize: clamped })
+  }
+
   return (
     <div className="lyrics-settings-page">
       {/* 标题区：说明修改即时生效，无需额外保存 */}
@@ -109,20 +134,35 @@ export function DesktopLyricsSettingsPage() {
           <section className="lyrics-settings-group">
             <h2 className="lyrics-settings-group-title">字体</h2>
 
-            <label className="lyrics-settings-row">
+            {/* 字号：滑杆拖动即时生效，右侧数字框支持手动输入（失焦或回车提交） */}
+            <div className="lyrics-settings-row">
               <span className="lyrics-settings-label">字号</span>
               <input
                 type="range"
                 className="lyrics-settings-range"
                 aria-label="字号"
-                min={12}
-                max={48}
+                min={MIN_FONT_SIZE}
+                max={MAX_FONT_SIZE}
                 step={1}
                 value={config.fontSize}
                 onChange={(e) => { update({ fontSize: Number(e.target.value) }) }}
               />
-              <output className="lyrics-settings-value">{config.fontSize} px</output>
-            </label>
+              <input
+                type="number"
+                className="lyrics-settings-number"
+                aria-label="字号数值"
+                min={MIN_FONT_SIZE}
+                max={MAX_FONT_SIZE}
+                step={1}
+                value={fontDraft}
+                onChange={(e) => { setFontDraft(e.target.value) }}
+                onBlur={commitFontSize}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') commitFontSize()
+                }}
+              />
+              <span className="lyrics-settings-unit">px</span>
+            </div>
 
             <label className="lyrics-settings-row">
               <span className="lyrics-settings-label">字体</span>

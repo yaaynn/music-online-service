@@ -6,6 +6,7 @@ import { http, HttpResponse } from 'msw'
 import { describe, expect, it, vi } from 'vitest'
 import type { LyricsResult } from '../api/media'
 import { Lyrics } from './Lyrics'
+import { notifyLyricsChanged } from './lyricsEvents'
 import { server } from '../test/msw-handlers'
 
 // 同步歌词样例：首行时间非 0，便于验证“早于首行无高亮”的边界
@@ -300,12 +301,15 @@ describe('歌词组件', () => {
 
   it('TestLyricsSearchDialogBindsResult', async () => {
     // 搜索弹窗：打开即本地搜索（不带 online），勾选后才传 online=1；
-    // 选择结果即提交绑定请求并关闭弹窗
+    // 选择结果即提交绑定请求并关闭弹窗，且主界面歌词立即刷新为绑定后的内容
     localStorage.removeItem('music-online-lyrics-mode')
     const searchCalls: URLSearchParams[] = []
     let bindBody: { song: string; resultId: string } | null = null
+    let bound = false
     server.use(
-      http.get('*/api/media/lyrics', () => HttpResponse.json(syncedResult)),
+      http.get('*/api/media/lyrics', () => HttpResponse.json(bound
+        ? { synced: true, source: 'bound', lines: [{ time: 0, text: '绑定后第一句' }] }
+        : syncedResult)),
       http.get('*/api/lyrics/search', ({ request }) => {
         searchCalls.push(new URL(request.url).searchParams)
         return HttpResponse.json({
@@ -325,6 +329,7 @@ describe('歌词组件', () => {
       }),
       http.post('*/api/lyrics/bind', async ({ request }) => {
         bindBody = await request.json() as { song: string; resultId: string }
+        bound = true
         return HttpResponse.json({ translated: false })
       }),
     )
@@ -357,5 +362,58 @@ describe('歌词组件', () => {
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: '搜索歌词' })).not.toBeInTheDocument()
     })
+    // 绑定成功后主界面歌词重新拉取并展示新内容
+    expect(await screen.findByRole('button', { name: '绑定后第一句' })).toBeInTheDocument()
+  })
+
+  it('TestReloadsLyricsOnLyricsChangedEvent', async () => {
+    // 其他入口（如桌面歌词搜索窗）绑定歌词后广播事件：主界面歌词应重新拉取并更新
+    let lyric = '旧歌词'
+    server.use(
+      http.get('*/api/media/lyrics', () => HttpResponse.json({
+        synced: true,
+        source: 'bound',
+        lines: [{ time: 0, text: lyric }],
+      })),
+    )
+    render(<Lyrics path="a.mp3" position={0} onSeek={vi.fn()} />)
+    await screen.findByRole('button', { name: '旧歌词' })
+
+    lyric = '新歌词'
+    act(() => { notifyLyricsChanged() })
+    expect(await screen.findByRole('button', { name: '新歌词' })).toBeInTheDocument()
+  })
+
+  it('TestReloadsLyricsOnDesktopChangedEvent', async () => {
+    // 桌面端主进程转发 lyrics:changed（桌面歌词搜索窗完成绑定）：同样重新拉取
+    let lyric = '桌面旧歌词'
+    let trigger: (() => void) | null = null
+    window.mosDesktop = {
+      isDesktop: true,
+      updateLyrics: vi.fn(),
+      toggleLyricsWindow: vi.fn(),
+      onLyricsChanged: (callback) => {
+        trigger = callback
+        return () => { trigger = null }
+      },
+    }
+    server.use(
+      http.get('*/api/media/lyrics', () => HttpResponse.json({
+        synced: true,
+        source: 'bound',
+        lines: [{ time: 0, text: lyric }],
+      })),
+    )
+    try {
+      render(<Lyrics path="a.mp3" position={0} onSeek={vi.fn()} />)
+      await screen.findByRole('button', { name: '桌面旧歌词' })
+      expect(trigger).not.toBeNull()
+
+      lyric = '桌面新歌词'
+      act(() => { trigger?.() })
+      expect(await screen.findByRole('button', { name: '桌面新歌词' })).toBeInTheDocument()
+    } finally {
+      delete window.mosDesktop
+    }
   })
 })

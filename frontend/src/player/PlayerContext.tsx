@@ -1,15 +1,15 @@
 // 播放器上下文：维护播放队列、播放模式与进度状态，并渲染隐藏的 <audio> 播放载体；
 // 播放失败时先用 HEAD 探测区分「文件已不存在」与「格式不支持」：
 // 文件缺失只提示并暂停、保留队列（便于排查目录重构），格式问题沿用下载兜底，不吞错。
-// 跨端同步：本机快照始终写入 localStorage，同浏览器其他标签页经 storage 事件即时跟随；
-// 服务端快照按 revision 判定新旧，启动与切回页面时拉取合并。
-// 播放/暂停、音量、播放列表面板保持本机行为，采用远端队列时绝不自动播放
+// 持久化仅在本机：播放列表、当前歌曲与模式经 localStore 写入本地状态文件（桌面端）或 localStorage（浏览器），
+// 不保存歌曲进度，也不与服务端同步；恢复时不自动播放。
+// 音量属于播放器偏好，同样本地保存
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { downloadUrl } from '../api/files'
 import { probeMissingFile, streamUrl } from '../api/media'
 import { ensureAuthorized } from '../api/client'
-import { fetchPlayerState, putPlayerPosition, putPlayerState } from '../api/player'
+import { getLocalItem, setLocalItem } from '../shared/localStore'
 import {
   PLAYER_STORAGE_KEY,
   parsePlayerState,
@@ -29,6 +29,8 @@ interface PlayerContextValue {
   mode: PlayMode
   position: number
   duration: number
+  // 当前音量（0~1）：本地持久化的播放器偏好
+  volume: number
   playError: Track | null
   // 文件已不存在的曲目：仅暂停并提示，不从队列移除，便于用户排查/修复路径
   missingNotice: Track | null
@@ -64,14 +66,20 @@ interface PlayerContextValue {
 
 const PlayerContext = createContext<PlayerContextValue | null>(null)
 
-// 播放中向服务端上报进度的周期：兼顾跨设备新鲜度与请求量
-const POSITION_SYNC_INTERVAL_MS = 5000
+// 音量本地存储键：属于播放器偏好，随本地状态跨启动保留
+const VOLUME_STORAGE_KEY = 'music-online-volume'
 
-// 切回页面时拉取服务端快照的节流窗口：避免频繁切窗导致请求风暴
-const FOCUS_SYNC_THROTTLE_MS = 30000
+// 读取上次保存的音量：缺失或非法时回退为满音量 1，并收敛到 0~1
+function readStoredVolume(): number {
+  const raw = getLocalItem(VOLUME_STORAGE_KEY)
+  if (raw === null) return 1
+  const parsed = Number(raw)
+  if (!Number.isFinite(parsed)) return 1
+  return Math.min(1, Math.max(0, parsed))
+}
 
 // 结构签名：队列路径/名称 + 当前下标 + 模式。
-// 用于区分「只有进度不同」与「队列/当前曲/模式不同」：前者不回推整份快照，避免两端反复覆盖
+// 用于判断快照内容是否变化，避免重复写盘与标签页间回声
 function structuralSignature(state: Pick<PersistedState, 'queue' | 'index' | 'mode'>): string {
   return JSON.stringify({
     paths: state.queue.map((t) => [t.path, t.name]),
@@ -90,8 +98,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const [index, setIndex] = useState(restored.index)
   const [playing, setPlaying] = useState(false)
   const [mode, setMode] = useState<PlayMode>(restored.mode)
-  const [position, setPosition] = useState(restored.position)
+  // 进度不持久化：每次启动都从 0 开始
+  const [position, setPosition] = useState(0)
   const [duration, setDuration] = useState(0)
+  // 音量偏好：初始化读取本地保存值，audio 挂载后应用到元素
+  const [volume, setVolumeState] = useState<number>(readStoredVolume)
   const [playError, setPlayError] = useState<Track | null>(null)
   // 文件已不存在提示：与 playError 互斥，只暂停不改队列
   const [missingNotice, setMissingNotice] = useState<Track | null>(null)
@@ -119,186 +130,47 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const currentRef = useRef(current)
   currentRef.current = current
 
-  // audio 元素引用镜像：供不随渲染重建的回调（水合/跨端同步）读取，
+  // audio 元素引用镜像：供不随渲染重建的回调（恢复、外部快照采用）读取，
   // 避免 audioEl 状态挂载导致这些 effect 重复执行
   const audioRef = useRef<HTMLAudioElement | null>(null)
 
-  // 服务端快照版本号：成功写入后单调前进，用于判定两端快照的新旧
-  const revisionRef = useRef(restored.revision)
-  // 启动水合是否结束：结束前只恢复本地，不把本地状态回推服务端
-  const hydratedRef = useRef(false)
-  // 最近一次由远端采用的结构签名：结构变化 effect 命中时跳过回推，避免回声
-  const remoteSignatureRef = useRef<string | null>(null)
-  // 播放态/进度的最新值镜像：供异步回调与事件监听读取，避免闭包拿到旧值
-  const playingRef = useRef(false)
-  playingRef.current = playing
-  const positionRef = useRef(position)
-  positionRef.current = position
-  // 恢复进度的令牌：每次换源/采用远端时递增，丢弃迟到的 loadedmetadata 回调
-  const restoreTokenRef = useRef(0)
-  // 上一轮的播放态：用于识别「播放 → 暂停」的瞬间并立即上报最终进度
-  const wasPlayingRef = useRef(false)
+  // 最近一次落盘/采用的结构签名：避免重复写盘，以及标签页间来回回声
+  const persistedSignatureRef = useRef<string>('')
 
-  // 最新状态快照：供定时器与上报逻辑读取（渲染期同步，保证回调拿到最新值）
-  const snapshotRef = useRef<PersistedState>({ ...restored })
-  snapshotRef.current = { queue, index, mode, position, revision: revisionRef.current }
-
-  // 本地进度写盘的节流定时器；播放中服务端进度上报的周期定时器
-  const positionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const positionPushTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
-  // 进度副作用首次执行（挂载）不启动定时器：初始状态已由结构变化 effect 落盘
-  const skipFirstPositionRef = useRef(true)
-
-  // 把进度写入音频元素：媒体元数据未就绪时延后到 loadedmetadata；
-  // token 与 restoreTokenRef 比对，丢弃被后续换曲/采用远端覆盖的迟到回调
-  const syncAudioPosition = useCallback((audio: HTMLAudioElement, sec: number, token: number) => {
-    const apply = () => {
-      if (token !== restoreTokenRef.current) return
-      try {
-        audio.currentTime = sec
-      } catch {
-        // 个别环境不支持 seek 时仅影响进度起点，不影响播放
-      }
-    }
-    if (audio.readyState >= 1) {
-      apply()
-      return
-    }
-    audio.addEventListener('loadedmetadata', apply, { once: true })
-  }, [])
-
-  // 整份快照推送到服务端：成功后记录递增的 revision，并把它写回本地快照；
-  // 失败静默（服务端不可用时本机播放与本地持久化不受影响）
-  const pushFullState = useCallback(() => {
-    const snap = snapshotRef.current
-    void putPlayerState({
-      queue: snap.queue,
-      index: snap.index,
-      mode: snap.mode,
-      position: snap.position,
-    }).then((res) => {
-      if (res.revision > revisionRef.current) {
-        revisionRef.current = res.revision
-        // 同步镜像中的 revision，避免后续本地写入把它覆盖回旧值
-        snapshotRef.current = { ...snapshotRef.current, revision: res.revision }
-        writePersistedState(snapshotRef.current)
-      }
-    }).catch(() => {
-      // 服务端不可用：保留本地状态，等下一次变更或切回页面时再推送
-    })
-  }, [])
-
-  // 只上报进度（不递增 revision）：服务端按 index + path 守卫，当前曲已变化时自动忽略；
-  // sec 缺省取音频元素的实时进度，便于暂停/跳转等场景传入精确值
-  const pushPosition = useCallback((sec?: number) => {
-    if (!hydratedRef.current) return
-    const snap = snapshotRef.current
-    if (snap.index < 0 || snap.index >= snap.queue.length) return
-    const track = snap.queue[snap.index]
-    let value = sec
-    if (value === undefined) {
-      const audio = audioRef.current
-      value = audio !== null && Number.isFinite(audio.currentTime) && audio.currentTime >= 0
-        ? audio.currentTime
-        : positionRef.current
-    }
-    if (!Number.isFinite(value) || value < 0) return
-    void putPlayerPosition({ index: snap.index, path: track.path, position: value }).catch(() => {
-      // 进度上报失败不影响播放，等待下一次周期上报
-    })
-  }, [])
-
-  // 采用一份远端快照（服务端 GET、其他标签页 storage 事件共用）：
-  // 结构变化才重建队列；同一首歌只对齐进度，播放中不 seek；
-  // 换曲一律暂停并换源，绝不自动播放。persist=false 用于 storage 事件（写入方已落盘）
-  const adoptRemoteState = useCallback((remote: PersistedState, persist = true) => {
-    // 版本号取双方较大值：避免采用较旧快照后把本地 revision 调低
-    const nextRevision = Math.max(revisionRef.current, remote.revision)
-    revisionRef.current = nextRevision
-    snapshotRef.current = { ...snapshotRef.current, revision: nextRevision }
-
-    const local = snapshotRef.current
-    const remoteSig = structuralSignature(remote)
-
-    // 结构一致（队列/下标/模式相同）：只同步进度，不重建队列状态，也不会触发整份回推
-    if (structuralSignature(local) === remoteSig) {
-      if (persist) writePersistedState({ ...local, revision: nextRevision })
-      const sec = Math.max(0, remote.position)
-      // 本页正在播放时不打断当前播放；暂停态才跟随远端进度
-      if (!playingRef.current) {
-        setPosition(sec)
-        positionRef.current = sec
-        if (audioRef.current !== null) {
-          syncAudioPosition(audioRef.current, sec, restoreTokenRef.current)
-        }
-      }
-      return
-    }
-
-    // 结构变化：登记该签名来自远端，紧随其后的结构变化 effect 据此跳过回推
-    remoteSignatureRef.current = remoteSig
+  // 采用其他标签页写入的本地快照（storage 事件）：只同步播放列表/当前歌曲/模式，
+  // 不恢复进度；换曲一律暂停并换源，绝不自动播放
+  const adoptExternalState = useCallback((remote: PersistedState) => {
+    // 记录该签名：紧随其后的持久化 effect 命中时跳过写盘，避免标签页间回声
+    persistedSignatureRef.current = structuralSignature(remote)
     setQueue(remote.queue)
     setIndex(remote.index)
-    // 远端切到非随机模式时清空本地历史：旧历史不再适用于新的模式语义
+    // 切到非随机模式时清空本地历史：旧历史不再适用于新的模式语义
     if (remote.mode !== 'shuffle') historyRef.current = []
     setMode(remote.mode)
-    if (persist) writePersistedState({ ...remote, revision: nextRevision })
-
-    // 远端已换曲：旧的错误/缺失提示不再适用
     setPlayError(null)
     setMissingNotice(null)
-
-    const remoteCurrent = remote.index >= 0 && remote.index < remote.queue.length
+    setPlaying(false)
+    setDuration(0)
+    setPosition(0)
+    const nextTrack = remote.index >= 0 && remote.index < remote.queue.length
       ? remote.queue[remote.index]
       : null
-    const localCurrent = local.index >= 0 && local.index < local.queue.length
-      ? local.queue[local.index]
-      : null
-
-    // 同一首歌：不换源、不打断播放；暂停态才把进度对齐到远端
-    if (remoteCurrent !== null && localCurrent !== null && remoteCurrent.path === localCurrent.path) {
-      if (!playingRef.current) {
-        const sec = Math.max(0, remote.position)
-        setPosition(sec)
-        positionRef.current = sec
-        if (audioRef.current !== null) {
-          syncAudioPosition(audioRef.current, sec, restoreTokenRef.current)
-        }
-      }
-      return
-    }
-
-    // 换曲（含远端为空队列）：暂停并换源，绝不自动发声；
-    // 新令牌使启动恢复等尚未触发的 loadedmetadata 回调失效。
-    // 同时复位播放态镜像，避免暂停副作用把上一首的进度误报到新曲上
-    restoreTokenRef.current += 1
-    const token = restoreTokenRef.current
-    wasPlayingRef.current = false
-    setPlaying(false)
-    playingRef.current = false
-    setDuration(0)
-    const sec = Math.max(0, remote.position)
-    setPosition(sec)
-    positionRef.current = sec
     const audio = audioRef.current
     if (audio !== null) {
       audio.pause()
-      if (remoteCurrent !== null) {
-        attemptedPathRef.current = remoteCurrent.path
-        audio.src = streamUrl(remoteCurrent.path)
-        syncAudioPosition(audio, sec, token)
+      if (nextTrack !== null) {
+        attemptedPathRef.current = nextTrack.path
+        audio.src = streamUrl(nextTrack.path)
       } else {
         attemptedPathRef.current = null
       }
     } else {
-      attemptedPathRef.current = remoteCurrent?.path ?? null
+      attemptedPathRef.current = nextTrack?.path ?? null
     }
-  }, [syncAudioPosition])
+  }, [])
 
   // 从指定队列与下标开始播放：换源（赋值 src 自动重载）并发起播放
   const startAt = useCallback((tracks: Track[], idx: number) => {
-    // 换曲即使尚未触发的恢复进度回调失效（光标位置只属于上一首）
-    restoreTokenRef.current += 1
     setQueue(tracks)
     setIndex(idx)
     setPlaying(true)
@@ -308,7 +180,6 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     // 换曲时复位进度与时长：避免新曲 timeupdate 到来前进度条沿用上一曲的刻度
     setPosition(0)
     setDuration(0)
-    positionRef.current = 0
     if (audioEl) {
       audioEl.src = streamUrl(tracks[idx].path)
       // 记录当前实际尝试播放的路径，供异步错误探测判断结果是否过期
@@ -375,10 +246,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     }
     setPlaying(false)
     setPosition(0)
-    positionRef.current = 0
-    // 立即上报 0 进度：其他设备无需等下一次周期上报即可看到起点
-    pushPosition(0)
-  }, [audioEl, current, pushPosition])
+  }, [audioEl, current])
 
   // 下一曲：随机模式记录当前曲后随机挑一首；循环/单曲循环模式队尾绕回队首；
   // 顺序模式队尾不再前进、就地停止（current 不变、playing=false）
@@ -560,38 +428,35 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     setMissingNotice((prev) => (prev === null ? null : { ...prev, path: remap(prev.path) }))
     setPlayError((prev) => (prev === null ? null : { ...prev, path: remap(prev.path) }))
 
-    // 当前已加载曲目被移动：换源到新路径并按原进度恢复；
+    // 当前已加载曲目被移动：换源到新路径；
     // 原本处于播放态则继续播放（换源失败的细节仍由 error 事件统一兜底）
     const loaded = attemptedPathRef.current
     if (loaded !== null && remap(loaded) !== loaded) {
       const nextPath = remap(loaded)
       attemptedPathRef.current = nextPath
       if (audioEl) {
-        const resumeAt = position
         audioEl.src = streamUrl(nextPath)
-        // 换源后旧回调全部作废，元数据就绪后把进度恢复到换源前的位置
-        restoreTokenRef.current += 1
-        syncAudioPosition(audioEl, resumeAt, restoreTokenRef.current)
         if (playing) {
           audioEl.play().catch(() => { /* 失败经 error 事件统一兜底展示 */ })
         }
       }
     }
-  }, [queue, audioEl, position, playing, syncAudioPosition])
+  }, [queue, audioEl, playing])
 
   // 进度跳转：写回 audio.currentTime 并同步 UI（jsdom/部分浏览器不立即派发 timeupdate）；
-  // 同时立即上报服务端，避免等周期上报期间其他设备仍显示旧进度
+  // 进度不持久化也不上报服务端
   const seek = useCallback((sec: number) => {
     if (!audioEl) return
     audioEl.currentTime = sec
     setPosition(sec)
-    positionRef.current = sec
-    pushPosition(sec)
-  }, [audioEl, pushPosition])
+  }, [audioEl])
 
-  // 音量设置：0~1，直接作用到 audio 元素（音量为本机偏好，不参与跨端同步）
+  // 音量设置：0~1，作用到 audio 元素并写入本地偏好（跨启动保留）
   const setVolume = useCallback((v: number) => {
-    if (audioEl) audioEl.volume = v
+    const clamped = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 1
+    setVolumeState(clamped)
+    setLocalItem(VOLUME_STORAGE_KEY, String(clamped))
+    if (audioEl) audioEl.volume = clamped
   }, [audioEl])
 
   // 关闭播放错误提示
@@ -673,143 +538,21 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     }
   }, [audioEl, next, current, classifyPlaybackError, mode, queue, index, startAt])
 
-  // 队列/下标/模式变化：立即写入本地快照，并取消尚未执行的进度节流写入；
-  // 水合结束后同时把整份快照推送服务端；远端采用的回声由 remoteSignatureRef 抑制
+  // 队列/下标/模式变化：立即写入本地快照（只含播放列表/当前歌曲/模式，不含进度）；
+  // 签名相同（例如由其他标签页采用）时跳过，避免重复写盘与回声
   useEffect(() => {
-    if (positionTimerRef.current !== null) {
-      clearTimeout(positionTimerRef.current)
-      positionTimerRef.current = null
-    }
     const signature = structuralSignature({ queue, index, mode })
-    if (remoteSignatureRef.current === signature) {
-      // 本轮变化来自远端采用：本地与服务端都已落盘，跳过写入与回推
-      remoteSignatureRef.current = null
-      return
-    }
-    writePersistedState(snapshotRef.current)
-    if (hydratedRef.current) pushFullState()
-  }, [queue, index, mode, pushFullState])
+    if (persistedSignatureRef.current === signature) return
+    persistedSignatureRef.current = signature
+    writePersistedState({ queue, index, mode })
+  }, [queue, index, mode])
 
-  // 进度变化：1s 节流写盘（timeupdate 高频触发，窗口内多次变化只在尾部写入最新值）；
-  // 首次执行（挂载）跳过，卸载时仅清理定时器、不做 flush
+  // 音量偏好变化：同步到音频元素（audio 挂载后也会触发一次，恢复上次音量）
   useEffect(() => {
-    if (skipFirstPositionRef.current) {
-      skipFirstPositionRef.current = false
-      return
-    }
-    if (positionTimerRef.current !== null) return
-    positionTimerRef.current = setTimeout(() => {
-      positionTimerRef.current = null
-      writePersistedState(snapshotRef.current)
-    }, 1000)
-  }, [position])
+    if (audioEl) audioEl.volume = volume
+  }, [audioEl, volume])
 
-  // 播放中每 5 秒上报一次进度；暂停或无当前曲时停止上报
-  useEffect(() => {
-    if (!playing || current === null) return
-    positionPushTimerRef.current = setInterval(() => { pushPosition() }, POSITION_SYNC_INTERVAL_MS)
-    return () => {
-      if (positionPushTimerRef.current !== null) {
-        clearInterval(positionPushTimerRef.current)
-        positionPushTimerRef.current = null
-      }
-    }
-  }, [playing, current, pushPosition])
-
-  // 从播放转为暂停/停止时立即上报最终进度（含出错自动停止），避免周期上报延迟
-  useEffect(() => {
-    if (wasPlayingRef.current && !playing) pushPosition()
-    wasPlayingRef.current = playing
-  }, [playing, pushPosition])
-
-  // 卸载清理：丢弃待执行的本地写盘与服务端上报定时器（契约约定无需 flush）
-  useEffect(() => () => {
-    if (positionTimerRef.current !== null) {
-      clearTimeout(positionTimerRef.current)
-      positionTimerRef.current = null
-    }
-    if (positionPushTimerRef.current !== null) {
-      clearInterval(positionPushTimerRef.current)
-      positionPushTimerRef.current = null
-    }
-  }, [])
-
-  // 启动同步：先按本地快照恢复（惰性初始化），再拉取服务端快照合并；
-  // 服务端为空时以本机队列做种子；revision 更高则采用远端；更低则回推本机。
-  // 令牌用于 StrictMode 二次执行时丢弃前一次的迟到响应
-  const hydrateTokenRef = useRef(0)
-  useEffect(() => {
-    const token = ++hydrateTokenRef.current
-    const hydrate = async () => {
-      try {
-        const remote = parsePlayerState(await fetchPlayerState())
-        if (token !== hydrateTokenRef.current || remote === null) return
-        if (remote.revision === 0) {
-          // 服务端尚无快照：本地有队列则作为种子推送（不自动播放）
-          if (snapshotRef.current.queue.length > 0) pushFullState()
-          return
-        }
-        if (remote.revision > revisionRef.current) {
-          adoptRemoteState(remote)
-          return
-        }
-        if (remote.revision < revisionRef.current) {
-          pushFullState()
-          return
-        }
-        // revision 相同：结构一致则对齐进度，否则以本机为准回推
-        if (structuralSignature(remote) === structuralSignature(snapshotRef.current)) {
-          adoptRemoteState(remote)
-        } else {
-          pushFullState()
-        }
-      } catch {
-        // 服务端不可用：保留本地恢复结果，播放不受影响
-      } finally {
-        if (token === hydrateTokenRef.current) hydratedRef.current = true
-      }
-    }
-    void hydrate()
-  }, [adoptRemoteState, pushFullState])
-
-  // 切回页面：拉取服务端快照合并（30 秒节流）；本地 revision 更高或同版本结构不同则回推
-  useEffect(() => {
-    let lastPullAt = Date.now()
-    const pull = () => {
-      if (document.visibilityState === 'hidden') return
-      const now = Date.now()
-      if (now - lastPullAt < FOCUS_SYNC_THROTTLE_MS) return
-      lastPullAt = now
-      void fetchPlayerState()
-        .then((raw) => {
-          const remote = parsePlayerState(raw)
-          if (remote === null) return
-          if (remote.revision > revisionRef.current) {
-            adoptRemoteState(remote)
-          } else if (remote.revision < revisionRef.current) {
-            pushFullState()
-          } else if (structuralSignature(remote) === structuralSignature(snapshotRef.current)) {
-            adoptRemoteState(remote)
-          } else {
-            // 同版本但结构不同：双方都有未同步改动，以本机为准回推
-            pushFullState()
-          }
-        })
-        .catch(() => { /* 服务端不可用：保留本机状态 */ })
-    }
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') pull()
-    }
-    window.addEventListener('focus', pull)
-    document.addEventListener('visibilitychange', handleVisibility)
-    return () => {
-      window.removeEventListener('focus', pull)
-      document.removeEventListener('visibilitychange', handleVisibility)
-    }
-  }, [adoptRemoteState, pushFullState])
-
-  // 同浏览器其他标签页写入快照：经 storage 事件即时跟随（含队列、当前曲、模式与进度）；
-  // 写入方已落盘，这里 persist=false 避免再次写入造成标签页间回声
+  // 同浏览器其他标签页写入快照：经 storage 事件同步播放列表/当前歌曲/模式（不含进度）
   useEffect(() => {
     const handleStorage = (event: StorageEvent) => {
       if (event.key !== PLAYER_STORAGE_KEY || event.newValue === null) return
@@ -820,39 +563,30 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         remote = null
       }
       if (remote === null) return
-      adoptRemoteState(remote, false)
+      adoptExternalState(remote)
     }
     window.addEventListener('storage', handleStorage)
     return () => window.removeEventListener('storage', handleStorage)
-  }, [adoptRemoteState])
+  }, [adoptExternalState])
 
-  // 恢复持久化曲目：audio 元素挂载后换源，但不发起播放；
-  // 进度需等媒体元数据就绪后再同步到 currentTime（readyState 0 时设置可能被忽略），
-  // duration 保持 0，待 timeupdate 事件自然同步，进度条此时不可拖动；
-  // 令牌确保远端水合换曲后，这里迟到的回调不会把新曲进度改回旧值
+  // 恢复持久化曲目：audio 元素挂载后换源，但不发起播放，也不恢复进度（从 0 开始）；
+  // duration 保持 0，待 timeupdate 事件自然同步
   useEffect(() => {
     if (!audioEl) return
     const saved = restored
     if (saved.index < 0 || saved.index >= saved.queue.length) return
-    restoreTokenRef.current += 1
-    const token = restoreTokenRef.current
     audioEl.src = streamUrl(saved.queue[saved.index].path)
     // 恢复的曲目即当前尝试源：若加载失败，错误探测需要据此判断结果是否仍有效
     attemptedPathRef.current = saved.queue[saved.index].path
-    syncAudioPosition(audioEl, saved.position, token)
-    return () => {
-      // 令牌递增使尚未触发的 loadedmetadata 回调失效
-      if (token === restoreTokenRef.current) restoreTokenRef.current += 1
-    }
-  }, [audioEl, restored, syncAudioPosition])
+  }, [audioEl, restored])
 
   // 上下文值随相关状态变化重建
   const value = useMemo<PlayerContextValue>(() => ({
-    queue, current, playing, mode, position, duration, playError, missingNotice, queueOpen,
+    queue, current, playing, mode, position, duration, volume, playError, missingNotice, queueOpen,
     audioElement: audioEl,
     play, toggle, stop, next, prev, setMode: changeMode, seek, setVolume, dismissError, dismissMissing,
     removeAt, removeMany, relocatePaths, clearQueue, toggleQueue, closeQueue,
-  }), [queue, current, playing, mode, position, duration, playError, missingNotice, queueOpen,
+  }), [queue, current, playing, mode, position, duration, volume, playError, missingNotice, queueOpen,
     audioEl,
     play, toggle, stop, next, prev, changeMode, seek, setVolume, dismissError, dismissMissing,
     removeAt, removeMany, relocatePaths, clearQueue, toggleQueue, closeQueue])

@@ -1,6 +1,6 @@
 // 当前播放面板测试：开关与三种关闭方式、当前曲高亮、点击切歌、
 // 移除当前/非当前曲的语义、清空队列与打开后的焦点管理
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import type { MediaInfo } from '../api/files'
@@ -237,5 +237,33 @@ describe('当前播放面板', () => {
     // 关闭后焦点恢复到打开它的按钮
     await user.click(closeButton)
     expect(opener).toHaveFocus()
+  })
+
+  it('TestResizeWidthByKeyboardAndPersist', () => {
+    // 宽度可通过把手左右键调整，并写入本地存储；重新打开时沿用上次宽度
+    localStorage.removeItem('music-online-queue-width')
+    const rp = renderPanel()
+    act(() => { rp.player.play([trackA, trackB], 0) })
+    act(() => { rp.player.toggleQueue() })
+    const handle = screen.getByRole('separator', { name: '调整播放列表宽度' })
+    const panel = screen.getByRole('dialog', { name: '当前播放' })
+    // 默认宽度 380
+    expect(panel).toHaveStyle({ width: '380px' })
+
+    // 左方向键加宽 16px，并落盘
+    fireEvent.keyDown(handle, { key: 'ArrowLeft' })
+    expect(panel).toHaveStyle({ width: '396px' })
+    expect(localStorage.getItem('music-online-queue-width')).toBe('396')
+    // 右方向键收窄回原宽度
+    fireEvent.keyDown(handle, { key: 'ArrowRight' })
+    expect(panel).toHaveStyle({ width: '380px' })
+
+    // 写入一个已保存的宽度后重新渲染：初始宽度读取本地存储
+    cleanup()
+    localStorage.setItem('music-online-queue-width', '520')
+    const rp2 = renderPanel()
+    act(() => { rp2.player.toggleQueue() })
+    expect(screen.getByRole('dialog', { name: '当前播放' })).toHaveStyle({ width: '520px' })
+    localStorage.removeItem('music-online-queue-width')
   })
 })

@@ -65,6 +65,13 @@ export interface MosDesktopApi {
   listTrustedCertificates?: () => Promise<TrustedCertificate[]>
   // 撤销某个地址的证书信任；只改客户端本地记录，不影响系统钥匙串
   revokeTrustedCertificate?: (origin: string) => Promise<CertificateRevokeResult>
+  // 本地状态存储：桌面端经主进程写入 userData 文件，跨启动保留；
+  // 可选：旧版 preload 未提供时回退 localStorage
+  localState?: {
+    get(key: string): string | null
+    set(key: string, value: string): void
+    remove(key: string): void
+  }
 }
 
 // 服务器地址保存结果：成功时返回实际生效地址，失败时返回可直接展示的错误文案

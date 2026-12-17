@@ -1,5 +1,6 @@
 // 均衡器纯逻辑：频段与预设定义、增益钳制、本机持久化、Web Audio 图构建与应用。
 // 与 React 解耦，便于在无浏览器音频能力的单测环境中验证数值逻辑。
+import { getLocalItem, setLocalItem } from '../shared/localStore'
 
 // 10 段中心频率（Hz）：31Hz ~ 16kHz，接近一倍频程分布
 export const EQ_BANDS = [
@@ -122,10 +123,10 @@ export function parseEqSettings(raw: string | null): EqSettings {
   }
 }
 
-// 读取本机设置：无存储或环境不支持 localStorage 时返回默认值
+// 读取本机设置：无存储或环境不支持时返回默认值
 export function readEqSettings(): EqSettings {
   try {
-    return parseEqSettings(localStorage.getItem(EQ_STORAGE_KEY))
+    return parseEqSettings(getLocalItem(EQ_STORAGE_KEY))
   } catch {
     return defaultEqSettings()
   }
@@ -133,11 +134,7 @@ export function readEqSettings(): EqSettings {
 
 // 写回本机设置：存储不可用时静默忽略（不影响播放）
 export function writeEqSettings(settings: EqSettings): void {
-  try {
-    localStorage.setItem(EQ_STORAGE_KEY, JSON.stringify(settings))
-  } catch {
-    // 隐私模式/配额满：设置不持久化，但本次会话内仍生效
-  }
+  setLocalItem(EQ_STORAGE_KEY, JSON.stringify(settings))
 }
 
 // 实际生效的增益：关闭均衡器时全部归零（旁路），不拆卸音频节点

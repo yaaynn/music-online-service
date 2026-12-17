@@ -24,6 +24,8 @@ const { readLyricsSettings, updateLyricsSettings } = require('./lyrics-settings.
 const { createAppServer } = require('./app-server.cjs')
 const { resolveActiveDist, downloadClientUpdate } = require('./hot-update.cjs')
 const { initLogging, writeLog, describeUnknownError, getLogFile } = require('./diagnostic-log.cjs')
+// 本地状态存储：解决回环端口随机导致 localStorage 无法跨启动保留的问题
+const { registerLocalState, flushLocalState } = require('./local-state.cjs')
 
 // 默认服务地址：本地 8080；环境变量 MOS_SERVER 仅作为首次启动的默认值
 const DEFAULT_SERVER_URL = 'http://localhost:8080'
@@ -1050,6 +1052,8 @@ if (!app.requestSingleInstanceLock()) {
     // 日志写在 userData/logs/main.log，正式版没有终端输出，这是唯一的排障依据
     initLogging(app.getPath('userData'))
     logStartupEnvironment()
+    // 本地状态 IPC 必须在页面加载前注册，保证前端同步读取能拿到已保存内容
+    registerLocalState()
 
     // 开发模式 Dock 图标：打包后由 .app bundle 内的 icns 提供，无需运行时设置；
     // 图标文件缺失时忽略，不影响应用启动
@@ -1299,6 +1303,8 @@ if (!app.requestSingleInstanceLock()) {
     // 关闭内置页面的本地服务，避免退出时残留监听端口
     void appServer?.close()
     appServer = null
+    // 立即落盘本地状态：避免去抖窗口内的最后一次写入丢失
+    flushLocalState()
   })
 
   // 窗口全部关闭：本应用以托盘为常驻入口，所有平台都不退出

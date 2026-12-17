@@ -53,4 +53,15 @@ contextBridge.exposeInMainWorld('mosDesktop', {
   listTrustedCertificates: () => ipcRenderer.invoke('cert:list'),
   // 撤销某个地址的证书信任；只改客户端本地记录，不影响系统钥匙串
   revokeTrustedCertificate: (origin) => ipcRenderer.invoke('cert:revoke', origin),
+  // 本地状态存储：写入 userData/client-state.json，跨启动保留播放器偏好与播放列表。
+  // 读取同步返回（sendSync），写入/删除为异步消息；值统一为字符串
+  localState: {
+    get: (key) => ipcRenderer.sendSync('local-state:get', key),
+    set: (key, value) => {
+      ipcRenderer.send('local-state:set', key, value)
+    },
+    remove: (key) => {
+      ipcRenderer.send('local-state:remove', key)
+    },
+  },
 })

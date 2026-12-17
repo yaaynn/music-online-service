@@ -15,7 +15,7 @@
   --playing-text: #f2f2f2;         /* 播放页主文本色 */
   --playing-text-muted: #9a9a9a;   /* 播放页次要文本色 */
   --playing-accent: #6f9bff;       /* 播放页强调色（当前歌词/高亮） */
-  --queue-width: 320px;            /* 播放列表抽屉宽度 */
+  --queue-width: 380px;            /* 播放列表抽屉默认宽度（可在界面拖动调整） */
 }
 
 /* ===== 基础重置 ===== */
@@ -900,13 +900,17 @@ a.tree-name:hover {
   gap: 48px;
 }
 
-/* 左侧组：封面与信息纵向居中 */
+/* 左侧组：封面与信息纵向居中；宽度与封面一致且允许收缩，
+   长歌名在自身宽度内省略，不会把右侧歌词挤出视口 */
 .playing-left {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 18px;
-  flex-shrink: 0;
+  width: min(360px, 40vw);
+  max-width: min(360px, 40vw);
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 /* 大封面：正方形，随视口收缩但不超过 360px */
@@ -932,11 +936,17 @@ a.tree-name:hover {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  width: 100%;
+  min-width: 0;
   text-align: center;
 }
 
+/* 歌名：允许换行，超长时在左栏宽度内折行，不撑开左栏也不挤出歌词 */
 .playing-title {
   margin: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
   font-size: 22px;
   color: var(--playing-text);
 }
@@ -944,6 +954,10 @@ a.tree-name:hover {
 .playing-artist,
 .playing-album {
   margin: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--playing-text-muted);
 }
 
@@ -1050,6 +1064,8 @@ a.tree-name:hover {
 
   .playing-left {
     order: 1;
+    width: min(260px, 60vw);
+    max-width: min(260px, 60vw);
   }
 
   .playing-lyrics {
@@ -1465,6 +1481,33 @@ a.tree-name:hover {
   flex-direction: column;
   background: var(--color-surface);
   box-shadow: -4px 0 16px rgba(0, 0, 0, 0.15);
+}
+
+/* 宽度拖拽把手：贴在抽屉左边缘，透明加宽热区；悬停/聚焦时显示细线提示可调 */
+.queue-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.queue-resize-handle::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  transition: background 0.15s ease;
+}
+
+.queue-resize-handle:hover::after,
+.queue-resize-handle:focus-visible::after {
+  background: var(--color-primary, #3d6fe0);
 }
 
 /* 头部：标题与关闭按钮两端对齐 */
@@ -4334,6 +4377,24 @@ a.tree-name:hover {
   text-align: right;
   color: var(--color-text-muted);
   font-variant-numeric: tabular-nums;
+}
+
+/* 字号手动输入框：宽度容纳三位数，数字等宽避免输入时抖动 */
+.lyrics-settings-number {
+  width: 64px;
+  padding: 4px 6px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: inherit;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 字号单位：弱化色，紧跟在输入框右侧 */
+.lyrics-settings-unit {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
 }
 
 .lyrics-settings-select {
