@@ -27,7 +27,7 @@ go run ./cmd/server -adduser alice
 cd deploy
 cp config.docker.toml.example config.toml
 mkdir -p data storage cache
-sudo chown -R 10001:10001 data storage cache
+sudo chown -R 1000:1000 data storage cache
 docker compose up -d --build
 # 创建首个登录用户
 docker compose run --rm music-server -config /config/config.toml -adduser alice

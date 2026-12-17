@@ -255,7 +255,7 @@ chmod +x deploy.sh
 **上传、重命名、删除报 permission denied**
 
 ```bash
-sudo chown -R 10001:10001 data storage cache
+sudo chown -R 1000:1000 data storage cache
 ```
 
 然后菜单「4. 重启服务」。

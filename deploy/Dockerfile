@@ -47,15 +47,15 @@ FROM alpine:3.21
 # 其余保持最小，不安装 shell 工具链
 RUN apk add --no-cache ca-certificates tzdata
 
-# 专用低权限用户：UID/GID 固定为 10001，便于宿主机目录授权
-RUN addgroup -S -g 10001 music \
-    && adduser -S -D -H -u 10001 -G music music
+# 专用低权限用户：UID/GID 固定为 1000，便于宿主机目录授权
+RUN addgroup -S -g 1000 music \
+    && adduser -S -D -H -u 1000 -G music music
 
 WORKDIR /app
 COPY --from=build /out/music-server /app/music-server
 
 # 数据目录预先创建并授权：使用命名卷时可直接写入；
-# 使用宿主机 bind mount 时仍需在宿主机把目录属主改为 10001（见部署文档）
+# 使用宿主机 bind mount 时仍需在宿主机把目录属主改为 1000（见部署文档）
 RUN mkdir -p /config /data /storage /cache /libraries \
     && chown -R music:music /data /storage /cache /libraries
 

@@ -197,12 +197,12 @@ ensure_cert() {
   chmod 644 "$CERTS_DIR/cert.pem"
   chmod 640 "$CERTS_DIR/key.pem"
 
-  # 容器内以 UID 10001 运行，需要能读取证书与私钥
+  # 容器内以 UID 1000 运行，需要能读取证书与私钥
   if [ "$(id -u)" = "0" ]; then
-    chown 10001:10001 "$CERTS_DIR/cert.pem" "$CERTS_DIR/key.pem"
+    chown 1000:1000 "$CERTS_DIR/cert.pem" "$CERTS_DIR/key.pem"
   elif command -v sudo >/dev/null 2>&1; then
-    if ! sudo chown 10001:10001 "$CERTS_DIR/cert.pem" "$CERTS_DIR/key.pem"; then
-      error "无法修改证书属主，请手动执行：sudo chown 10001:10001 $CERTS_DIR/*"
+    if ! sudo chown 1000:1000 "$CERTS_DIR/cert.pem" "$CERTS_DIR/key.pem"; then
+      error "无法修改证书属主，请手动执行：sudo chown 1000:1000 $CERTS_DIR/*"
       return 1
     fi
   fi
@@ -221,28 +221,28 @@ print_trust_hint() {
 EOF
 }
 
-# 创建运行目录；容器内用户 UID/GID 为 10001，属主不一致时用 sudo 修正
+# 创建运行目录；容器内用户 UID/GID 为 1000，属主不一致时用 sudo 修正
 ensure_dirs() {
   # plugins 存放只读插件代码（发布包自带），不需要容器用户写权限
   mkdir -p data storage cache plugins
 
   local need_chown=0 dir
   for dir in data storage cache; do
-    if [ "$(dir_owner "$dir")" != "10001" ]; then
+    if [ "$(dir_owner "$dir")" != "1000" ]; then
       need_chown=1
     fi
   done
 
   if [ "$need_chown" = "1" ]; then
     if [ "$(id -u)" = "0" ]; then
-      chown -R 10001:10001 data storage cache
+      chown -R 1000:1000 data storage cache
     elif command -v sudo >/dev/null 2>&1; then
-      sudo chown -R 10001:10001 data storage cache
+      sudo chown -R 1000:1000 data storage cache
     else
-      error "需要把 data/storage/cache 属主改为 10001:10001，请用 root 或安装 sudo 后重试"
+      error "需要把 data/storage/cache 属主改为 1000:1000，请用 root 或安装 sudo 后重试"
       return 1
     fi
-    info "已将 data/storage/cache 属主调整为 10001:10001"
+    info "已将 data/storage/cache 属主调整为 1000:1000"
   fi
 }
 
