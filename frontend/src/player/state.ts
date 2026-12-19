@@ -123,3 +123,16 @@ export function writePersistedState(state: PersistedState): void {
     // 序列化或写盘失败不阻断播放逻辑
   }
 }
+
+// 无法播放时自动切换下一首的本地存储键：属于客户端播放偏好，默认关闭
+export const AUTO_SKIP_STORAGE_KEY = 'music-online-auto-skip-unplayable'
+
+// 读取自动跳过开关：仅显式写入 '1' 才视为开启，其余情况一律默认关闭
+export function readAutoSkipUnplayable(): boolean {
+  return getLocalItem(AUTO_SKIP_STORAGE_KEY) === '1'
+}
+
+// 写入自动跳过开关：存储不可用时静默忽略，会话内仍按传入值生效
+export function writeAutoSkipUnplayable(enabled: boolean): void {
+  setLocalItem(AUTO_SKIP_STORAGE_KEY, enabled ? '1' : '0')
+}

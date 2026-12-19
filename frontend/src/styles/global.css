@@ -1750,6 +1750,22 @@ a.tree-name:hover {
   background: var(--color-surface);
 }
 
+/* APE 解码提示条：与错误条位置一致，使用中性色区分非错误状态 */
+.player-notice {
+  position: fixed;
+  left: var(--sidebar-width);
+  right: 0;
+  bottom: var(--player-height);
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 16px;
+  background: var(--color-surface);
+  border-top: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+}
+
 /* ===== 视频播放模态 ===== */
 .video-modal-backdrop {
   position: fixed;

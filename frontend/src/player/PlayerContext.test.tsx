@@ -13,6 +13,15 @@ import { FavoritesProvider } from '../collection/FavoritesContext'
 import { PlayerBar } from './PlayerBar'
 import type { Track } from './PlayerContext'
 import { server } from '../test/msw-handlers'
+import { ApeFetchError, decodeApeToWavUrl } from './apeDecode'
+import { AUTO_SKIP_STORAGE_KEY } from './state'
+
+// APE 解码在播放器测试中统一 mock：避免 jsdom 内实例化 WASM 解码器
+vi.mock('./apeDecode', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./apeDecode')>()
+  return { ...actual, decodeApeToWavUrl: vi.fn() }
+})
+const decodeApeMock = vi.mocked(decodeApeToWavUrl)
 
 // 构造标签信息（专辑/封面缺省为零值）
 function mediaOf(title: string, artist: string): MediaInfo {
@@ -701,5 +710,159 @@ describe('本地状态持久化', () => {
     const rp2 = renderPlayer()
     expect(rp2.player.volume).toBe(0.35)
     expect(document.querySelector('audio')!.volume).toBe(0.35)
+  })
+})
+
+// 播放失败恢复与自动跳过：开关默认关闭；开启后坏文件自动跳过并防止全部失败时死循环
+describe('播放失败恢复与自动跳过', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    decodeApeMock.mockReset()
+    Reflect.deleteProperty(URL, 'createObjectURL')
+    Reflect.deleteProperty(URL, 'revokeObjectURL')
+  })
+
+  it('TestAutoSkipDisabledByDefaultShowsError', async () => {
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA, trackB], 0) })
+    const audio = document.querySelector('audio')!
+    act(() => { audio.dispatchEvent(new Event('error')) })
+    // 默认关闭：展示格式错误提示，不自动切歌
+    await waitFor(() => { expect(rp.player.playError).toBe(trackA) })
+    expect(rp.player.current).toBe(trackA)
+    expect(rp.player.playing).toBe(false)
+  })
+
+  it('TestAutoSkipEnabledSkipsFailedTrack', async () => {
+    localStorage.setItem(AUTO_SKIP_STORAGE_KEY, '1')
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play')
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA, trackB], 0) })
+    const audio = document.querySelector('audio')!
+    act(() => { audio.dispatchEvent(new Event('error')) })
+    // 开启后直接跳到下一首并继续播放，不弹出单曲错误提示
+    expect(rp.player.current).toBe(trackB)
+    expect(rp.player.playing).toBe(true)
+    expect(rp.player.playError).toBeNull()
+    expect(audio.getAttribute('src')).toBe(streamUrl(trackB.path))
+    expect(playSpy.mock.calls.length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('TestAutoSkipAllFailedStopsWithSummary', async () => {
+    localStorage.setItem(AUTO_SKIP_STORAGE_KEY, '1')
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause')
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA, trackB], 0) })
+    const audio = document.querySelector('audio')!
+    act(() => { audio.dispatchEvent(new Event('error')) })
+    expect(rp.player.current).toBe(trackB)
+    // 第二首也失败：队列已无候选，停止播放并只给出一条汇总提示
+    act(() => { audio.dispatchEvent(new Event('error')) })
+    expect(rp.player.playing).toBe(false)
+    expect(rp.player.skipNotice).toBe('队列中的曲目均无法播放，已停止播放')
+    expect(rp.player.playError).toBeNull()
+    expect(pauseSpy).toHaveBeenCalled()
+    expect(screen.getByText('队列中的曲目均无法播放，已停止播放')).toBeInTheDocument()
+  })
+
+  it('TestAutoSkipInSingleLoopMode', async () => {
+    localStorage.setItem(AUTO_SKIP_STORAGE_KEY, '1')
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA, trackB], 0) })
+    act(() => { rp.player.setMode('single') })
+    const audio = document.querySelector('audio')!
+    act(() => { audio.dispatchEvent(new Event('error')) })
+    // 单曲循环遇到坏文件同样跳过当前曲，避免原地死循环
+    expect(rp.player.current).toBe(trackB)
+    expect(rp.player.playing).toBe(true)
+  })
+
+  it('TestToggleReloadsSourceAfterError', async () => {
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play')
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA], 0) })
+    const audio = document.querySelector('audio')!
+    act(() => { audio.dispatchEvent(new Event('error')) })
+    await waitFor(() => { expect(rp.player.playError).toBe(trackA) })
+    const callsBefore = playSpy.mock.calls.length
+    // 模拟音频元素停留在错误态：再次播放必须重新设置源，而不是直接 play
+    Object.defineProperty(audio, 'error', { configurable: true, value: { code: 4 } })
+    act(() => { rp.player.toggle() })
+    expect(rp.player.playError).toBeNull()
+    expect(rp.player.playing).toBe(true)
+    expect(audio.getAttribute('src')).toBe(streamUrl(trackA.path))
+    expect(playSpy.mock.calls.length).toBe(callsBefore + 1)
+  })
+
+  it('TestPlayRejectionResetsPlaying', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockRejectedValue(new Error('NotSupportedError'))
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA], 0) })
+    // play() 被拒绝时不能停留在播放态
+    await waitFor(() => { expect(rp.player.playing).toBe(false) })
+  })
+
+  it('TestApeDecodeSuccessPlaysBlobUrl', async () => {
+    const apeTrack: Track = { path: 'a.ape', name: 'a.ape', media: null }
+    let resolveDecode: (url: string) => void = () => {}
+    decodeApeMock.mockReturnValue(new Promise<string>((resolve) => { resolveDecode = resolve }))
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play')
+    const rp = renderPlayer()
+    act(() => { rp.player.play([apeTrack], 0) })
+    // 解码期间展示加载提示且尚未设置音频源
+    expect(rp.player.decoding).toBe(true)
+    expect(screen.getByText(/正在解码 APE/)).toBeInTheDocument()
+    expect(document.querySelector('audio')!.getAttribute('src')).toBeNull()
+    await act(async () => {
+      resolveDecode('blob:ape-url')
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(rp.player.decoding).toBe(false) })
+    expect(document.querySelector('audio')!.getAttribute('src')).toBe('blob:ape-url')
+    expect(playSpy).toHaveBeenCalled()
+  })
+
+  it('TestApeDecodeFailureShowsFormatError', async () => {
+    const apeTrack: Track = { path: 'bad.ape', name: 'bad.ape', media: null }
+    decodeApeMock.mockRejectedValue(new Error('decode failed'))
+    const rp = renderPlayer()
+    act(() => { rp.player.play([apeTrack], 0) })
+    await waitFor(() => { expect(rp.player.playError).toBe(apeTrack) })
+    expect(rp.player.playing).toBe(false)
+  })
+
+  it('TestApeSwitchCancelsPreviousDecode', async () => {
+    const apeTrack: Track = { path: 'a.ape', name: 'a.ape', media: null }
+    let resolveDecode: (url: string) => void = () => {}
+    decodeApeMock.mockReturnValue(new Promise<string>((resolve) => { resolveDecode = resolve }))
+    const revokeSpy = vi.fn()
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: revokeSpy,
+    })
+    const rp = renderPlayer()
+    act(() => { rp.player.play([apeTrack, trackB], 0) })
+    const signal = decodeApeMock.mock.calls[0][1] as AbortSignal
+    act(() => { rp.player.play([apeTrack, trackB], 1) })
+    expect(signal.aborted).toBe(true)
+    // 迟到的解码结果必须释放，且不得覆盖当前曲目
+    await act(async () => {
+      resolveDecode('blob:late')
+      await Promise.resolve()
+    })
+    expect(revokeSpy).toHaveBeenCalledWith('blob:late')
+    expect(document.querySelector('audio')!.getAttribute('src')).toBe(streamUrl(trackB.path))
+  })
+
+  it('TestApeFetch404AutoSkipsWhenEnabled', async () => {
+    localStorage.setItem(AUTO_SKIP_STORAGE_KEY, '1')
+    const apeTrack: Track = { path: 'missing.ape', name: 'missing.ape', media: null }
+    decodeApeMock.mockRejectedValue(new ApeFetchError(404))
+    const rp = renderPlayer()
+    act(() => { rp.player.play([apeTrack, trackB], 0) })
+    await waitFor(() => { expect(rp.player.current).toBe(trackB) })
+    expect(rp.player.missingNotice).toBeNull()
+    expect(rp.player.playing).toBe(true)
   })
 })

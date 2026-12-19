@@ -1,18 +1,23 @@
 // 播放器上下文：维护播放队列、播放模式与进度状态，并渲染隐藏的 <audio> 播放载体；
 // 播放失败时先用 HEAD 探测区分「文件已不存在」与「格式不支持」：
 // 文件缺失只提示并暂停、保留队列（便于排查目录重构），格式问题沿用下载兜底，不吞错。
+// 开启「无法播放时自动切换下一首」后，播放失败不再逐条弹错，而是自动跳过失败曲目，
+// 并在全部曲目都失败时停止播放给出汇总提示，避免死循环与刷屏。
+// APE 文件浏览器原生无法解码：由前端 WASM 解码为 WAV Blob 后再交给同一个 <audio> 播放。
 // 持久化仅在本机：播放列表、当前歌曲与模式经 localStore 写入本地状态文件（桌面端）或 localStorage（浏览器），
 // 不保存歌曲进度，也不与服务端同步；恢复时不自动播放。
 // 音量属于播放器偏好，同样本地保存
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { downloadUrl } from '../api/files'
-import { probeMissingFile, streamUrl } from '../api/media'
+import { isApe, probeMissingFile, streamUrl } from '../api/media'
 import { ensureAuthorized } from '../api/client'
 import { getLocalItem, setLocalItem } from '../shared/localStore'
+import { ApeFetchError, decodeApeToWavUrl, isAbortError } from './apeDecode'
 import {
   PLAYER_STORAGE_KEY,
   parsePlayerState,
+  readAutoSkipUnplayable,
   readPersistedState,
   writePersistedState,
 } from './state'
@@ -34,6 +39,10 @@ interface PlayerContextValue {
   playError: Track | null
   // 文件已不存在的曲目：仅暂停并提示，不从队列移除，便于用户排查/修复路径
   missingNotice: Track | null
+  // 正在解码 APE 音频：界面展示加载提示
+  decoding: boolean
+  // 自动跳过全部失败后的汇总提示（null 表示无提示）
+  skipNotice: string | null
   // 播放列表面板是否展开：仅内存状态，不持久化
   queueOpen: boolean
   // 隐藏的 <audio> 播放载体：供均衡器等外部音频处理挂接 Web Audio 节点
@@ -54,6 +63,8 @@ interface PlayerContextValue {
   dismissError(): void
   // 关闭「文件已不存在」提示（队列与当前曲目保持不变）
   dismissMissing(): void
+  // 关闭自动跳过全部失败后的汇总提示
+  dismissSkipNotice(): void
   // 移除队列中指定下标的曲目（语义见实现处注释）
   removeAt(i: number): void
   // 批量移除队列中指定下标的曲目（当前曲被移除时自动续播）
@@ -76,6 +87,42 @@ function readStoredVolume(): number {
   const parsed = Number(raw)
   if (!Number.isFinite(parsed)) return 1
   return Math.min(1, Math.max(0, parsed))
+}
+
+// 释放 Blob URL：测试环境可能没有 revokeObjectURL，缺失时静默忽略
+function revokeApeUrl(url: string): void {
+  if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url)
+}
+
+// 自动跳过时选择下一首未失败曲目的下标；返回 -1 表示队列中已无可用候选。
+// 顺序模式只向后找（到队尾即停）；列表循环/单曲循环循环一圈；随机模式在未失败曲目中随机。
+function findAutoSkipIndex(
+  queue: Track[],
+  currentIndex: number,
+  mode: PlayMode,
+  failed: Set<string>,
+): number {
+  if (queue.length === 0) return -1
+  if (mode === 'ordered') {
+    for (let i = currentIndex + 1; i < queue.length; i += 1) {
+      if (!failed.has(queue[i].path)) return i
+    }
+    return -1
+  }
+  if (mode === 'shuffle') {
+    const candidates: number[] = []
+    for (let i = 0; i < queue.length; i += 1) {
+      if (i !== currentIndex && !failed.has(queue[i].path)) candidates.push(i)
+    }
+    if (candidates.length === 0) return -1
+    return candidates[Math.floor(Math.random() * candidates.length)]
+  }
+  // loop / single：从下一首开始循环查找，跳过已失败曲目（单曲循环遇到坏文件同样跳过）
+  for (let step = 1; step <= queue.length; step += 1) {
+    const candidate = (currentIndex + step) % queue.length
+    if (!failed.has(queue[candidate].path)) return candidate
+  }
+  return -1
 }
 
 // 结构签名：队列路径/名称 + 当前下标 + 模式。
@@ -106,6 +153,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const [playError, setPlayError] = useState<Track | null>(null)
   // 文件已不存在提示：与 playError 互斥，只暂停不改队列
   const [missingNotice, setMissingNotice] = useState<Track | null>(null)
+  // APE 解码中状态与全部失败后的汇总提示
+  const [decoding, setDecoding] = useState(false)
+  const [skipNotice, setSkipNotice] = useState<string | null>(null)
   // 播放列表面板开关：只存在于内存，刷新后恢复为关闭（不属于持久化快照）
   const [queueOpen, setQueueOpen] = useState(false)
 
@@ -114,17 +164,30 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   // 当前已设置到 audio 的曲目路径：探测结果返回时用它判断用户是否已切歌
   const attemptedPathRef = useRef<string | null>(null)
+  // 当前实际尝试播放的曲目对象：错误归类时使用，避免闭包拿到旧曲目
+  const attemptedTrackRef = useRef<Track | null>(null)
+  // 加载尝试令牌：每次换源/取消解码递增，异步回调据此丢弃过期结果
+  const attemptTokenRef = useRef(0)
+  // 已处理过失败判定的尝试令牌：防止 error 事件与 play 拒绝重复触发跳过
+  const handledFailureTokenRef = useRef(-1)
+  // 本轮连续自动跳过中已失败的路径集合：每首只尝试一次，手动操作时清空
+  const failedPathsRef = useRef<Set<string>>(new Set())
+  // APE 解码取消控制器与已生成的 Blob URL
+  const apeAbortRef = useRef<AbortController | null>(null)
+  const apeUrlRef = useRef<string | null>(null)
   // 正在探测的路径：同一路径的错误事件只发起一次 HEAD，避免重复请求
   const probingPathRef = useRef<string | null>(null)
   // 随机播放历史栈：记录实际播放过的曲目路径（栈顶为上一首）。
   // 仅服务于随机模式的「上一曲」回退，不写盘、不参与跨设备同步；
   // 记录路径而不是下标，队列增删后仍能按路径找回对应曲目
   const historyRef = useRef<string[]>([])
-  // play 的稳定依赖镜像：队列/模式/当前曲的最新值。
+  // play 的稳定依赖镜像：队列/模式/当前曲/下标的最新值。
   // play 若直接依赖这些状态，引用会随每次切歌变化，
   // 导致以 play 为依赖的 effect（如播放页 Seeder）在切歌后重复执行并重置队列
   const queueRef = useRef(queue)
   queueRef.current = queue
+  const indexRef = useRef(index)
+  indexRef.current = index
   const modeRef = useRef(mode)
   modeRef.current = mode
   const currentRef = useRef(current)
@@ -137,11 +200,42 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   // 最近一次落盘/采用的结构签名：避免重复写盘，以及标签页间来回回声
   const persistedSignatureRef = useRef<string>('')
 
+  // 前向引用：失败处理与起播函数互相调用，经 ref 在渲染期绑定最新实现，避免循环依赖
+  const handleFailureRef = useRef<(track: Track, knownMissing: boolean) => void>(() => {})
+  const startAtRef = useRef<
+    (tracks: Track[], idx: number, options?: { preserveFailures?: boolean }) => void
+  >(() => {})
+
+  // 取消进行中的 APE 解码并释放已生成的 Blob URL；同时递增令牌使旧异步回调失效
+  const releaseApeLoad = useCallback(() => {
+    attemptTokenRef.current += 1
+    if (apeAbortRef.current !== null) {
+      apeAbortRef.current.abort()
+      apeAbortRef.current = null
+    }
+    if (apeUrlRef.current !== null) {
+      revokeApeUrl(apeUrlRef.current)
+      apeUrlRef.current = null
+    }
+    setDecoding(false)
+  }, [])
+
+  // 仅取消进行中的解码（保留已解码的 Blob URL 与当前曲目）
+  const cancelPendingDecode = useCallback(() => {
+    if (apeAbortRef.current !== null) {
+      apeAbortRef.current.abort()
+      apeAbortRef.current = null
+      attemptTokenRef.current += 1
+      setDecoding(false)
+    }
+  }, [])
+
   // 采用其他标签页写入的本地快照（storage 事件）：只同步播放列表/当前歌曲/模式，
   // 不恢复进度；换曲一律暂停并换源，绝不自动播放
   const adoptExternalState = useCallback((remote: PersistedState) => {
     // 记录该签名：紧随其后的持久化 effect 命中时跳过写盘，避免标签页间回声
     persistedSignatureRef.current = structuralSignature(remote)
+    releaseApeLoad()
     setQueue(remote.queue)
     setIndex(remote.index)
     // 切到非随机模式时清空本地历史：旧历史不再适用于新的模式语义
@@ -149,46 +243,120 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     setMode(remote.mode)
     setPlayError(null)
     setMissingNotice(null)
+    setSkipNotice(null)
+    failedPathsRef.current.clear()
     setPlaying(false)
     setDuration(0)
     setPosition(0)
     const nextTrack = remote.index >= 0 && remote.index < remote.queue.length
       ? remote.queue[remote.index]
       : null
+    attemptedPathRef.current = nextTrack?.path ?? null
+    attemptedTrackRef.current = nextTrack
     const audio = audioRef.current
     if (audio !== null) {
       audio.pause()
       if (nextTrack !== null) {
-        attemptedPathRef.current = nextTrack.path
-        audio.src = streamUrl(nextTrack.path)
-      } else {
-        attemptedPathRef.current = null
+        if (isApe(nextTrack.path)) {
+          // APE 不自动解码：清空源，等用户点击播放时再加载
+          audio.removeAttribute('src')
+        } else {
+          audio.src = streamUrl(nextTrack.path)
+        }
       }
-    } else {
-      attemptedPathRef.current = nextTrack?.path ?? null
+    }
+  }, [releaseApeLoad])
+
+  // 发起播放并处理被拒绝的 Promise：被拒绝时复位播放态；
+  // 若媒体已进入错误态则直接走失败处理（错误态下再次 play 可能不再派发 error 事件）。
+  // token 用于丢弃切歌后迟到的拒绝回调
+  const playAudio = useCallback((audio: HTMLAudioElement, token: number) => {
+    const result = audio.play()
+    if (result !== undefined && typeof result.catch === 'function') {
+      result.catch(() => {
+        if (token !== attemptTokenRef.current) return
+        setPlaying(false)
+        if (audio.error !== null) {
+          const failed = attemptedTrackRef.current
+          if (failed !== null) handleFailureRef.current(failed, false)
+        }
+      })
     }
   }, [])
 
-  // 从指定队列与下标开始播放：换源（赋值 src 自动重载）并发起播放
-  const startAt = useCallback((tracks: Track[], idx: number) => {
+  // 加载指定曲目到 audio 元素：APE 走前端 WASM 解码为 Blob URL，其余直接使用流地址
+  const loadTrack = useCallback((track: Track, autoplay: boolean) => {
+    const audio = audioRef.current
+    attemptTokenRef.current += 1
+    const token = attemptTokenRef.current
+    // 取消上一轮 APE 解码并释放旧 Blob URL
+    if (apeAbortRef.current !== null) {
+      apeAbortRef.current.abort()
+      apeAbortRef.current = null
+    }
+    if (apeUrlRef.current !== null) {
+      revokeApeUrl(apeUrlRef.current)
+      apeUrlRef.current = null
+    }
+    setDecoding(false)
+    attemptedPathRef.current = track.path
+    attemptedTrackRef.current = track
+    if (audio === null) return
+
+    if (isApe(track.path)) {
+      const controller = new AbortController()
+      apeAbortRef.current = controller
+      setDecoding(true)
+      decodeApeToWavUrl(track.path, controller.signal)
+        .then((url) => {
+          // 解码期间已切歌/停止：释放本次生成的 URL，不覆盖当前播放
+          if (token !== attemptTokenRef.current) {
+            revokeApeUrl(url)
+            return
+          }
+          apeAbortRef.current = null
+          apeUrlRef.current = url
+          setDecoding(false)
+          audio.src = url
+          if (autoplay) playAudio(audio, token)
+        })
+        .catch((error: unknown) => {
+          if (token !== attemptTokenRef.current) return
+          apeAbortRef.current = null
+          setDecoding(false)
+          if (isAbortError(error)) return
+          // 拉取 404 视为文件缺失，其余（解码失败/网络错误）按格式错误兜底
+          const missing = error instanceof ApeFetchError && error.status === 404
+          handleFailureRef.current(track, missing)
+        })
+      return
+    }
+
+    audio.src = streamUrl(track.path)
+    if (autoplay) playAudio(audio, token)
+  }, [playAudio])
+
+  // 从指定队列与下标开始播放：换源（APE 为异步解码）并发起播放；
+  // preserveFailures 用于自动跳过链内部，避免清空本轮已失败曲目记录
+  const startAt = useCallback((
+    tracks: Track[],
+    idx: number,
+    options?: { preserveFailures?: boolean },
+  ) => {
     setQueue(tracks)
     setIndex(idx)
     setPlaying(true)
     setPlayError(null)
-    // 换曲即清除上一次的缺失提示
+    // 换曲即清除上一次的缺失提示与汇总提示
     setMissingNotice(null)
+    setSkipNotice(null)
     // 换曲时复位进度与时长：避免新曲 timeupdate 到来前进度条沿用上一曲的刻度
     setPosition(0)
     setDuration(0)
-    if (audioEl) {
-      audioEl.src = streamUrl(tracks[idx].path)
-      // 记录当前实际尝试播放的路径，供异步错误探测判断结果是否过期
-      attemptedPathRef.current = tracks[idx].path
-      // play() 可能因格式不支持而 reject（NotSupportedError）：必须 catch，
-      // 否则 void 丢弃会变成未处理的 Promise 拒绝；失败细节由 error 事件统一兜底展示
-      audioEl.play().catch(() => { /* 失败经 error 事件统一兜底展示 */ })
-    }
-  }, [audioEl])
+    if (!options?.preserveFailures) failedPathsRef.current.clear()
+    loadTrack(tracks[idx], true)
+  }, [loadTrack])
+  startAtRef.current = startAt
 
   // 压入随机播放历史：只记录曲目路径；连续相同的曲目不入栈，
   // 避免随机命中当前曲后「上一曲」原地不动
@@ -219,34 +387,57 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   // 播放/暂停切换：交替调用元素桩对应的原生 play/pause
   const toggle = useCallback(() => {
-    if (!audioEl || current === null) return
+    const audio = audioRef.current
+    const cur = currentRef.current
+    if (audio === null || cur === null) return
     if (playing) {
-      audioEl.pause()
+      audio.pause()
       setPlaying(false)
-    } else {
-      // 恢复播放：play() 同样可能 reject（格式不支持等），catch 避免未处理拒绝；
-      // 失败细节由 error 事件统一兜底展示
-      audioEl.play().catch(() => { /* 失败经 error 事件统一兜底展示 */ })
-      setPlaying(true)
+      return
     }
-  }, [audioEl, current, playing])
+    // 手动恢复播放：清空本轮失败记录与提示，允许重新尝试
+    failedPathsRef.current.clear()
+    setSkipNotice(null)
+    setPlayError(null)
+    setMissingNotice(null)
+    setPlaying(true)
+    if (isApe(cur.path)) {
+      // 已解码完成且源仍指向该 Blob：直接恢复；否则重新解码
+      if (apeUrlRef.current !== null && audio.getAttribute('src') === apeUrlRef.current) {
+        playAudio(audio, attemptTokenRef.current)
+      } else {
+        loadTrack(cur, true)
+      }
+      return
+    }
+    // 音频元素处于错误态时直接 play 会继续失败且可能不再派发 error 事件：重新设置源后再播放
+    if (audio.error !== null) {
+      loadTrack(cur, true)
+      return
+    }
+    playAudio(audio, attemptTokenRef.current)
+  }, [playing, loadTrack, playAudio])
 
   // 停止：暂停音频并把进度回到起点，保留当前曲目与队列（清空队列由 clearQueue 负责）；
   // 停止后按播放即可从 0:00 重新播放当前曲
   const stop = useCallback(() => {
-    if (current === null) return
-    if (audioEl !== null) {
-      audioEl.pause()
+    const cur = currentRef.current
+    if (cur === null) return
+    // 正在解码 APE 时停止：取消解码，保留当前曲目
+    cancelPendingDecode()
+    const audio = audioRef.current
+    if (audio !== null) {
+      audio.pause()
       // 直接写回 0：停止需要立即生效；媒体未就绪时该赋值只设置默认起点，不会报错
       try {
-        audioEl.currentTime = 0
+        audio.currentTime = 0
       } catch {
         // 个别环境不支持 seek 时仅影响进度起点，不阻断停止
       }
     }
     setPlaying(false)
     setPosition(0)
-  }, [audioEl, current])
+  }, [cancelPendingDecode])
 
   // 下一曲：随机模式记录当前曲后随机挑一首；循环/单曲循环模式队尾绕回队首；
   // 顺序模式队尾不再前进、就地停止（current 不变、playing=false）
@@ -267,10 +458,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     } else {
       // 顺序模式队尾：就地停止。除 UI 状态外必须真正暂停 <audio>，
       // 否则媒体继续出声而底栏已显示"播放"（audioEl 可能尚未挂载，需判空）
-      audioEl?.pause()
+      cancelPendingDecode()
+      audioRef.current?.pause()
       setPlaying(false)
+      setSkipNotice(null)
     }
-  }, [queue, index, mode, current, pushHistory, startAt, audioEl])
+  }, [queue, index, mode, current, pushHistory, startAt, cancelPendingDecode])
 
   // 上一曲：随机模式只按历史回退；循环/单曲循环模式首尾循环；顺序模式队首不再后退
   const prev = useCallback(() => {
@@ -323,7 +516,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     }
     // 移除的正是当前曲：剩余为空则彻底停止并复位
     if (newQueue.length === 0) {
-      audioEl?.pause()
+      releaseApeLoad()
+      audioRef.current?.pause()
       setQueue([])
       setIndex(-1)
       setPlaying(false)
@@ -331,18 +525,22 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       setDuration(0)
       setPlayError(null)
       setMissingNotice(null)
+      setSkipNotice(null)
+      failedPathsRef.current.clear()
       attemptedPathRef.current = null
+      attemptedTrackRef.current = null
       // 队列已清空：历史中的曲目都不再可播放
       historyRef.current = []
       return
     }
     // 剩余非空：从新队列的同位置起播（删队尾时回落到新队尾），自动播放下一首
     startAt(newQueue, Math.min(i, newQueue.length - 1))
-  }, [queue, index, audioEl, startAt])
+  }, [queue, index, startAt, releaseApeLoad])
 
   // 清空队列：停止音频并复位进度/时长/错误提示，current 随之变为 null
   const clearQueue = useCallback(() => {
-    audioEl?.pause()
+    releaseApeLoad()
+    audioRef.current?.pause()
     setQueue([])
     setIndex(-1)
     setPlaying(false)
@@ -350,11 +548,14 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     setDuration(0)
     setPlayError(null)
     setMissingNotice(null)
+    setSkipNotice(null)
+    failedPathsRef.current.clear()
     // 清空后不再有任何"当前尝试播放"的路径，未返回的错误探测结果全部作废
     attemptedPathRef.current = null
+    attemptedTrackRef.current = null
     // 随机历史同样清空：所有曲目已不在队列中
     historyRef.current = []
-  }, [audioEl])
+  }, [releaseApeLoad])
 
   // 批量移除队列下标：先过滤非法下标，再一次性计算新队列。
   // 当前曲未被移除时只修正下标、不打断播放；当前曲被移除时自动续播后面的第一首。
@@ -429,35 +630,45 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     setPlayError((prev) => (prev === null ? null : { ...prev, path: remap(prev.path) }))
 
     // 当前已加载曲目被移动：换源到新路径；
-    // 原本处于播放态则继续播放（换源失败的细节仍由 error 事件统一兜底）
+    // 原本处于播放态则继续播放（换源失败的细节仍由统一失败处理兜底）
     const loaded = attemptedPathRef.current
     if (loaded !== null && remap(loaded) !== loaded) {
       const nextPath = remap(loaded)
+      const movedTrack = nextQueue.find((t) => t.path === nextPath) ?? null
       attemptedPathRef.current = nextPath
-      if (audioEl) {
-        audioEl.src = streamUrl(nextPath)
-        if (playing) {
-          audioEl.play().catch(() => { /* 失败经 error 事件统一兜底展示 */ })
+      if (movedTrack !== null) attemptedTrackRef.current = movedTrack
+      if (isApe(nextPath)) {
+        // APE 需要按新路径重新拉取解码（loadTrack 内部会取消旧解码并释放旧 Blob）
+        if (movedTrack !== null) loadTrack(movedTrack, playing)
+      } else {
+        attemptTokenRef.current += 1
+        const token = attemptTokenRef.current
+        const audio = audioRef.current
+        if (audio !== null) {
+          audio.src = streamUrl(nextPath)
+          if (playing) playAudio(audio, token)
         }
       }
     }
-  }, [queue, audioEl, playing])
+  }, [queue, playing, loadTrack, playAudio])
 
   // 进度跳转：写回 audio.currentTime 并同步 UI（jsdom/部分浏览器不立即派发 timeupdate）；
   // 进度不持久化也不上报服务端
   const seek = useCallback((sec: number) => {
-    if (!audioEl) return
-    audioEl.currentTime = sec
+    const audio = audioRef.current
+    if (audio === null) return
+    audio.currentTime = sec
     setPosition(sec)
-  }, [audioEl])
+  }, [])
 
   // 音量设置：0~1，作用到 audio 元素并写入本地偏好（跨启动保留）
   const setVolume = useCallback((v: number) => {
     const clamped = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 1
     setVolumeState(clamped)
     setLocalItem(VOLUME_STORAGE_KEY, String(clamped))
-    if (audioEl) audioEl.volume = clamped
-  }, [audioEl])
+    const audio = audioRef.current
+    if (audio !== null) audio.volume = clamped
+  }, [])
 
   // 关闭播放错误提示
   const dismissError = useCallback(() => {
@@ -469,17 +680,24 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     setMissingNotice(null)
   }, [])
 
+  // 关闭自动跳过全部失败的汇总提示
+  const dismissSkipNotice = useCallback(() => {
+    setSkipNotice(null)
+  }, [])
+
   // 播放错误归类：HEAD 探测流地址，404 → 文件已不存在提示；
   // 其他结果 → 沿用原有的格式错误 + 下载兜底。探测结果仅在用户未切歌时生效。
   const classifyPlaybackError = useCallback(async (failed: Track) => {
     // 同一路径只发起一次探测，避免 error/play 拒绝连续触发造成重复请求
     if (probingPathRef.current === failed.path) return
     probingPathRef.current = failed.path
+    const token = attemptTokenRef.current
     const missing = await probeMissingFile(failed.path)
     if (probingPathRef.current === failed.path) {
       probingPathRef.current = null
     }
-    // 探测期间用户已换曲/清空队列：结果过期，直接丢弃
+    // 探测期间用户已换曲/清空队列/重试：结果过期，直接丢弃
+    if (token !== attemptTokenRef.current) return
     if (attemptedPathRef.current !== failed.path) return
     if (missing) {
       // 文件缺失：暂停等待用户处理（可能正在重构目录），不移除队列项
@@ -490,6 +708,46 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       setPlayError(failed)
     }
   }, [])
+
+  // 统一播放失败处理：
+  // - 自动跳过开启：记录失败曲目并切下一首，不逐条展示错误条；全部失败时停止并给出汇总提示；
+  // - 自动跳过关闭：文件缺失只提示，其余经 HEAD 探测归类后展示对应提示。
+  const handleFailure = useCallback((failed: Track, knownMissing: boolean) => {
+    // 同一次加载尝试只处理一次失败，避免 error 事件与 play 拒绝重复触发
+    if (handledFailureTokenRef.current === attemptTokenRef.current) return
+    handledFailureTokenRef.current = attemptTokenRef.current
+    setPlaying(false)
+
+    if (readAutoSkipUnplayable()) {
+      failedPathsRef.current.add(failed.path)
+      setPlayError(null)
+      setMissingNotice(null)
+      const tracks = queueRef.current
+      const target = findAutoSkipIndex(
+        tracks,
+        indexRef.current,
+        modeRef.current,
+        failedPathsRef.current,
+      )
+      if (target >= 0) {
+        startAtRef.current(tracks, target, { preserveFailures: true })
+        return
+      }
+      // 队列中已没有可尝试的曲目：停止播放并给出一条汇总提示，避免无限循环
+      audioRef.current?.pause()
+      setSkipNotice('队列中的曲目均无法播放，已停止播放')
+      return
+    }
+
+    if (knownMissing) {
+      // 已知文件缺失（如 APE 拉取 404）：无需再 HEAD 探测
+      setPlayError(null)
+      setMissingNotice(failed)
+      return
+    }
+    void classifyPlaybackError(failed)
+  }, [classifyPlaybackError])
+  handleFailureRef.current = handleFailure
 
   // 切换播放列表面板：底栏与全屏播放页共用同一开关
   const toggleQueue = useCallback(() => {
@@ -502,7 +760,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   }, [])
 
   // 绑定 audio 元素事件：timeupdate 同步进度；ended 自动切下一首（顺序队尾由 next 就地停止）；
-  // error 先复位播放态并异步归类（文件缺失只提示，其余走格式错误兜底）
+  // error 先复位播放态并交给统一失败处理（自动跳过或错误提示）
   useEffect(() => {
     if (!audioEl) return
     const handleTimeUpdate = () => {
@@ -523,10 +781,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       void ensureAuthorized()
       // 播放失败后音频已经停止：同步复位播放态，避免底栏仍显示"暂停"可续播的假象
       setPlaying(false)
-      if (current !== null) {
-        // 异步判定错误类型：404 提示文件不存在，其他展示格式错误兜底
-        void classifyPlaybackError(current)
-      }
+      // 使用实际尝试播放的曲目，避免切歌后闭包仍指向旧曲
+      const failed = attemptedTrackRef.current ?? currentRef.current
+      if (failed !== null) handleFailureRef.current(failed, false)
     }
     audioEl.addEventListener('timeupdate', handleTimeUpdate)
     audioEl.addEventListener('ended', handleEnded)
@@ -536,7 +793,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       audioEl.removeEventListener('ended', handleEnded)
       audioEl.removeEventListener('error', handleError)
     }
-  }, [audioEl, next, current, classifyPlaybackError, mode, queue, index, startAt])
+  }, [audioEl, next, mode, queue, index, startAt])
 
   // 队列/下标/模式变化：立即写入本地快照（只含播放列表/当前歌曲/模式，不含进度）；
   // 签名相同（例如由其他标签页采用）时跳过，避免重复写盘与回声
@@ -570,25 +827,35 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   }, [adoptExternalState])
 
   // 恢复持久化曲目：audio 元素挂载后换源，但不发起播放，也不恢复进度（从 0 开始）；
-  // duration 保持 0，待 timeupdate 事件自然同步
+  // duration 保持 0，待 timeupdate 事件自然同步；APE 曲目延迟到用户点击播放时再解码
   useEffect(() => {
     if (!audioEl) return
     const saved = restored
     if (saved.index < 0 || saved.index >= saved.queue.length) return
-    audioEl.src = streamUrl(saved.queue[saved.index].path)
+    const track = saved.queue[saved.index]
     // 恢复的曲目即当前尝试源：若加载失败，错误探测需要据此判断结果是否仍有效
-    attemptedPathRef.current = saved.queue[saved.index].path
+    attemptedPathRef.current = track.path
+    attemptedTrackRef.current = track
+    if (isApe(track.path)) {
+      audioEl.removeAttribute('src')
+      return
+    }
+    audioEl.src = streamUrl(track.path)
   }, [audioEl, restored])
 
   // 上下文值随相关状态变化重建
   const value = useMemo<PlayerContextValue>(() => ({
-    queue, current, playing, mode, position, duration, volume, playError, missingNotice, queueOpen,
+    queue, current, playing, mode, position, duration, volume, playError, missingNotice,
+    decoding, skipNotice, queueOpen,
     audioElement: audioEl,
     play, toggle, stop, next, prev, setMode: changeMode, seek, setVolume, dismissError, dismissMissing,
+    dismissSkipNotice,
     removeAt, removeMany, relocatePaths, clearQueue, toggleQueue, closeQueue,
-  }), [queue, current, playing, mode, position, duration, volume, playError, missingNotice, queueOpen,
+  }), [queue, current, playing, mode, position, duration, volume, playError, missingNotice,
+    decoding, skipNotice, queueOpen,
     audioEl,
     play, toggle, stop, next, prev, changeMode, seek, setVolume, dismissError, dismissMissing,
+    dismissSkipNotice,
     removeAt, removeMany, relocatePaths, clearQueue, toggleQueue, closeQueue])
 
   // 挂载 audio 元素：同时写入状态（驱动依赖它的 effect）与引用（供稳定回调读取）
@@ -602,6 +869,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       {children}
       {/* 隐藏的音频播放载体：src 由 play/next/prev 动态设置，经回调 ref 暴露给状态逻辑 */}
       <audio ref={attachAudio} preload="auto" style={{ display: 'none' }} />
+      {/* APE 解码提示：整首解码期间展示，避免用户误以为卡住 */}
+      {decoding && (
+        <div className="player-notice" role="status">
+          正在解码 APE 音频…
+        </div>
+      )}
       {/* 文件已不存在提示：只提示与暂停，队列保留，便于用户排查目录重构 */}
       {missingNotice !== null && (
         <div className="player-error" role="status">
@@ -622,6 +895,15 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
             下载该文件
           </a>
           <button type="button" className="player-error-dismiss" onClick={dismissError}>
+            关闭
+          </button>
+        </div>
+      )}
+      {/* 自动跳过全部失败后的汇总提示 */}
+      {skipNotice !== null && (
+        <div className="player-error" role="status">
+          <span>{skipNotice}</span>
+          <button type="button" className="player-error-dismiss" onClick={dismissSkipNotice}>
             关闭
           </button>
         </div>

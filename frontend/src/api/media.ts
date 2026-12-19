@@ -3,8 +3,8 @@
 // 注意：清单含前导点且统一小写，判定前先做同样归一化（大小写不敏感）
 import { api } from './client'
 
-// 支持在线播放的音频扩展名（与后端流接口能力一致）
-export const AUDIO_EXTS = ['.mp3', '.flac', '.ogg', '.oga', '.m4a', '.wav']
+// 支持在线播放的音频扩展名（与后端流接口能力一致；.ape 由前端 WASM 解码后播放）
+export const AUDIO_EXTS = ['.mp3', '.flac', '.ogg', '.oga', '.m4a', '.wav', '.ape']
 // 支持在线播放的视频扩展名（mkv 为常用视频容器，一并支持）
 export const VIDEO_EXTS = ['.mp4', '.m4v', '.webm', '.mkv']
 
@@ -22,6 +22,11 @@ export function isAudio(name: string): boolean {
 // 是否视频文件（按扩展名判定，大小写不敏感）
 export function isVideo(name: string): boolean {
   return VIDEO_EXTS.includes(extWithDot(name))
+}
+
+// 是否 APE（Monkey's Audio）文件：浏览器原生不支持解码，播放器需要走 WASM 解码分支
+export function isApe(name: string): boolean {
+  return extWithDot(name) === '.ape'
 }
 
 // 音频/视频流地址：相对路径经编码后拼入 query。

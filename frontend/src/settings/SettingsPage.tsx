@@ -5,6 +5,7 @@ import { errorMessage } from '../api/client'
 import { fetchSettings, updateSettings } from '../api/settings'
 import type { AppSettings } from '../api/settings'
 import type { TrustedCertificate } from '../player/desktop'
+import { readAutoSkipUnplayable, writeAutoSkipUnplayable } from '../player/state'
 import { ServerSettingsForm } from './ServerSettingsForm'
 
 // 单个开关行：标题 + 说明 + 开关控件
@@ -164,6 +165,8 @@ export function SettingsPage() {
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
+  // 无法播放时自动切换下一首：客户端本地偏好，默认关闭
+  const [autoSkip, setAutoSkip] = useState(readAutoSkipUnplayable)
   // 「已保存」提示的定时器：卸载时清理，避免对已卸载组件设置状态
   const savedTimer = useRef<number | null>(null)
 
@@ -203,7 +206,7 @@ export function SettingsPage() {
     <div className="settings-page">
       <header className="settings-header">
         <h1>设置</h1>
-        <p>歌词相关开关保存在服务端，修改后立即生效；服务器地址保存在当前客户端。</p>
+        <p>离线模式与自动加载歌词保存在服务端；自动跳过与服务器地址保存在当前客户端。</p>
       </header>
       {error !== '' && <p className="library-error">{error}</p>}
       <ServerSettingsCard />
@@ -225,6 +228,16 @@ export function SettingsPage() {
             checked={value.autoLoadLyrics}
             disabled={saving}
             onChange={(checked) => { void toggle({ autoLoadLyrics: checked }) }}
+          />
+          <SettingRow
+            title="无法播放时自动切换下一首"
+            description="播放失败（格式不支持或文件缺失）时自动跳过当前曲目；全部失败时停止播放并提示。默认关闭，开启后不再逐条弹出错误提示。"
+            checked={autoSkip}
+            disabled={false}
+            onChange={(checked) => {
+              setAutoSkip(checked)
+              writeAutoSkipUnplayable(checked)
+            }}
           />
         </div>
       )}
