@@ -9,9 +9,8 @@ data/
 # 编译产物目录
 bin/
 
-# 前端构建产物（由 frontend/npm run build 生成，不入库；保留 index.html 占位页被跟踪）
-web/dist/*
-!web/dist/index.html
+# 前端构建产物（由 frontend/npm run build 生成，全部不入库）
+web/dist/
 
 # Electron 打包输出目录（electron-builder 生成，不入库）
 frontend/release/
