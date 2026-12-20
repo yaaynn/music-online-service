@@ -86,6 +86,15 @@ function renderBar(): {
 }
 
 describe('底部播放条', () => {
+  it('TestBarPersistsWithoutTrack', () => {
+    renderBar()
+    // 无当前曲目时播放条仍常驻渲染，控制按钮禁用
+    expect(screen.getByText('未在播放')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '播放' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '上一首' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '下一首' })).toBeDisabled()
+  })
+
   it('TestBarShowsTrack', () => {
     const rp = renderBar()
     act(() => { rp.player.play([trackA], 0) })

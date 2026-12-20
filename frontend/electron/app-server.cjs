@@ -94,9 +94,14 @@ function createAppServer({ distDir, getServerUrl, log }) {
     }
 
     const hasBody = req.method !== 'GET' && req.method !== 'HEAD'
+    // 客户端中途断开（切歌、暂停、关闭页面）时取消上游请求：
+    // 否则 net.fetch 的响应流会一直挂起，HTTP/2 并发流与本地连接被持续占用，
+    // 播放几首后新的音频请求将全部卡住
+    const controller = new AbortController()
     const init = {
       method: req.method,
       headers,
+      signal: controller.signal,
     }
     if (hasBody) {
       // 流式转发请求体：分片上传可能有数十 MB，不能整段读入内存
@@ -104,11 +109,24 @@ function createAppServer({ distDir, getServerUrl, log }) {
       init.duplex = 'half'
     }
 
+    // 当前上游响应体（Node Readable）；客户端断开时需一并销毁
+    let upstreamBody = null
+    const abortUpstream = () => {
+      controller.abort()
+      if (upstreamBody !== null) upstreamBody.destroy()
+    }
+    res.on('close', () => {
+      // 正常写完后 close 也会触发，此时无需取消；未写完则说明客户端中途断开
+      if (!res.writableFinished) abortUpstream()
+    })
+
     let response
     try {
       // net.fetch 走 Electron 的网络栈：与页面共享会话 Cookie 与证书校验钩子
       response = await net.fetch(target.toString(), init)
     } catch (error) {
+      // 客户端已断开导致的取消无需回写错误响应
+      if (res.destroyed || res.writableEnded || controller.signal.aborted) return
       // 记录转发失败时的请求头名（不含值），便于定位是哪个头被网络栈拒绝
       writeLog('ERROR', 'proxy-failed', {
         url: target.toString(),
@@ -143,7 +161,9 @@ function createAppServer({ distDir, getServerUrl, log }) {
     }
     // 流式回写：音频拖动进度依赖 Range 与 206 响应，不能缓冲整段
     const body = Readable.fromWeb(response.body)
+    upstreamBody = body
     body.on('error', (error) => {
+      if (controller.signal.aborted) return
       writeLog('WARN', 'proxy-stream-error', { url: target.toString(), message: String(error?.message ?? error) })
       res.destroy()
     })

@@ -69,6 +69,20 @@ describe('当前播放面板', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
+  it('TestQueueIndexWidthDigits', () => {
+    const rp = renderPanel()
+    // 100 首队列的最大序号为 3 位，序号列宽度变量应同步为 3
+    const many: Track[] = Array.from({ length: 100 }, (_, i) => ({
+      path: `song-${i}.mp3`,
+      name: `song-${i}.mp3`,
+      media: mediaOf(`歌曲${i}`, '歌手'),
+    }))
+    act(() => { rp.player.play(many, 0) })
+    act(() => { rp.player.toggleQueue() })
+    const list = document.querySelector('.queue-list') as HTMLElement
+    expect(list.style.getPropertyValue('--queue-index-digits')).toBe('3')
+  })
+
   it('TestCurrentHighlightAndIndex', () => {
     const rp = renderPanel()
     act(() => { rp.player.play([trackA, trackB, trackC], 1) })

@@ -48,8 +48,12 @@ export function EqualizerProvider({ children }: { children: ReactNode }) {
   const [panelOpen, setPanelOpen] = useState(false)
   // 环境能力在首次渲染时确定（测试环境可能没有 AudioContext）
   const [supported] = useState(isWebAudioSupported)
-  // 音频图引用：创建后长期复用
+  // 音频图引用：绑定当前活跃的 audio 元素；切歌换元素时释放并重建
   const graphRef = useRef<EqGraph | null>(null)
+  // 当前音频图绑定的元素：用于判断元素是否已切换
+  const graphElementRef = useRef<HTMLAudioElement | null>(null)
+  // 共享的 AudioContext：切歌时复用，避免重复创建导致上下文挂起或数量超限
+  const contextRef = useRef<AudioContext | null>(null)
   // 图创建版本号：创建后递增，用于触发「全局手势恢复」监听注册
   const [graphVersion, setGraphVersion] = useState(0)
 
@@ -57,13 +61,37 @@ export function EqualizerProvider({ children }: { children: ReactNode }) {
   const settingsRef = useRef(settings)
   settingsRef.current = settings
 
-  // 创建音频图（幂等）：audio 元素未挂载、环境不支持或创建失败时返回 null
+  // 释放旧音频图：断开旧元素的源与输出，保留共享 AudioContext 供新元素复用
+  const disposeGraph = useCallback(() => {
+    const graph = graphRef.current
+    graphRef.current = null
+    graphElementRef.current = null
+    if (graph === null) return
+    try {
+      graph.source.disconnect()
+    } catch {
+      // 节点可能已断开，忽略
+    }
+    try {
+      graph.preamp.disconnect()
+    } catch {
+      // 节点可能已断开，忽略
+    }
+  }, [])
+
+  // 创建音频图（幂等）：元素切换时先释放旧图；未挂载/不支持/失败时返回 null
   const ensureGraph = useCallback((): EqGraph | null => {
-    if (graphRef.current !== null) return graphRef.current
+    if (graphRef.current !== null && graphElementRef.current === audioElement) {
+      return graphRef.current
+    }
+    if (graphRef.current !== null) disposeGraph()
     if (audioElement === null || !supported) return null
     try {
-      const graph = createEqGraph(audioElement)
+      // 首次创建 AudioContext，之后切歌复用同一个上下文
+      if (contextRef.current === null) contextRef.current = new AudioContext()
+      const graph = createEqGraph(audioElement, contextRef.current)
       graphRef.current = graph
+      graphElementRef.current = audioElement
       applyEqSettings(graph.filters, graph.preamp, settingsRef.current)
       setGraphVersion((v) => v + 1)
       return graph
@@ -71,7 +99,7 @@ export function EqualizerProvider({ children }: { children: ReactNode }) {
       // 创建失败（极旧环境/节点已被占用）时保持直连播放，不影响播放本身
       return null
     }
-  }, [audioElement, supported])
+  }, [audioElement, supported, disposeGraph])
 
   // 恢复被浏览器自动播放策略挂起的音频上下文；只能在用户手势内生效
   const resumeContext = useCallback(() => {
@@ -81,11 +109,22 @@ export function EqualizerProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  // 启用状态下保证图存在：恢复「上次开启过均衡器」的会话
+  // 音频元素切换或启用状态变化：释放旧图（如已切换元素），启用状态下为新元素重建并恢复上下文
   useEffect(() => {
-    if (!settings.enabled) return
+    if (graphRef.current !== null && graphElementRef.current !== audioElement) {
+      disposeGraph()
+    }
+    if (!settings.enabled || audioElement === null) return
     if (ensureGraph() !== null) resumeContext()
-  }, [settings.enabled, ensureGraph, resumeContext])
+  }, [audioElement, settings.enabled, ensureGraph, resumeContext, disposeGraph])
+
+  // 卸载时释放节点并关闭共享 AudioContext
+  useEffect(() => () => {
+    disposeGraph()
+    const context = contextRef.current
+    contextRef.current = null
+    if (context !== null) void context.close().catch(() => { /* 忽略关闭失败 */ })
+  }, [disposeGraph])
 
   // 设置变化即写入节点：关闭时为全 0（旁路），开启时应用各段增益与预增益
   useEffect(() => {

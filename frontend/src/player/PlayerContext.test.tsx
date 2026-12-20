@@ -69,6 +69,13 @@ function renderPlayer(withBar = false): { player: ReturnType<typeof usePlayer> }
   return { get player() { return latest! } }
 }
 
+// 推进切歌防抖：等待 200ms 到期并让新播放对象完成创建
+async function advanceSwitch(ms = 220): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, ms))
+  })
+}
+
 describe('播放器上下文', () => {
   afterEach(() => {
     // 恢复被 spyOn 的原型方法（play/pause/Math.random），避免用例间串扰
@@ -130,9 +137,12 @@ describe('播放器上下文', () => {
     expect(rp.player.playing).toBe(false)
   })
 
-  it('TestNextOrderedTailPausesAudio', () => {
+  it('TestNextOrderedTailPausesAudio', async () => {
     const rp = renderPlayer(true)
     act(() => { rp.player.play([trackA, trackB], 0) })
+    // 前进到队尾：切歌走 200ms 防抖，等新音频对象创建完成
+    act(() => { rp.player.next() })
+    await advanceSwitch()
     const audio = document.querySelector('audio')!
     // 用实例级桩模拟真实播放状态（setup 中的原型桩不会维护 paused）：
     // play 置为播放中，pause 置为已暂停
@@ -142,8 +152,7 @@ describe('播放器上下文', () => {
     audio.pause = () => { paused = true }
     // 播放中：底栏按钮文案为"暂停"
     expect(screen.getByRole('button', { name: '暂停' })).toBeInTheDocument()
-    // 前进到队尾后再次 next：顺序模式就地停止
-    act(() => { rp.player.next() })
+    // 队尾再次 next：顺序模式就地停止
     act(() => { rp.player.next() })
     // 音频元素必须真正暂停，而不只是 UI 状态复位
     expect(document.querySelector('audio')!.paused).toBe(true)
@@ -469,12 +478,13 @@ describe('播放器队列持久化与移除', () => {
     expect(document.querySelector('audio')!.getAttribute('src')).toBeNull()
   })
 
-  it('TestRemoveCurrentPlaysNext', () => {
+  it('TestRemoveCurrentPlaysNext', async () => {
     const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play')
     const rp = renderPlayer()
     act(() => { rp.player.play([trackA, trackB, trackC], 1) })
     // 移除当前曲 B：新队列同位置回落到 C 并自动播放下一首
     act(() => { rp.player.removeAt(1) })
+    await advanceSwitch()
     expect(rp.player.queue.map((t) => t.path)).toEqual(['a.mp3', 'c.mp3'])
     expect(rp.player.current?.path).toBe('c.mp3')
     expect(rp.player.playing).toBe(true)
@@ -612,13 +622,14 @@ describe('播放器队列批量移除', () => {
     expect(readSaved().index).toBe(0)
   })
 
-  it('TestRemoveManyCurrentFallsBackToNextKept', () => {
+  it('TestRemoveManyCurrentFallsBackToNextKept', async () => {
     const trackD: Track = { path: 'd.mp3', name: 'd.mp3', media: mediaOf('标题D', '歌手D') }
     const rp = renderPlayer()
     act(() => { rp.player.play([trackA, trackB, trackC, trackD], 1) })
 
     // 当前曲 B 与紧随其后的 C 一起移除：续播之后第一首保留曲目 D
     act(() => { rp.player.removeMany([1, 2]) })
+    await advanceSwitch()
     expect(rp.player.queue.map((t) => t.path)).toEqual(['a.mp3', 'd.mp3'])
     expect(rp.player.current?.path).toBe('d.mp3')
     expect(rp.player.playing).toBe(true)
@@ -740,11 +751,13 @@ describe('播放失败恢复与自动跳过', () => {
     act(() => { rp.player.play([trackA, trackB], 0) })
     const audio = document.querySelector('audio')!
     act(() => { audio.dispatchEvent(new Event('error')) })
-    // 开启后直接跳到下一首并继续播放，不弹出单曲错误提示
+    // 开启后跳到下一首并继续播放，不弹出单曲错误提示；切歌有 200ms 防抖
+    await advanceSwitch()
     expect(rp.player.current).toBe(trackB)
     expect(rp.player.playing).toBe(true)
     expect(rp.player.playError).toBeNull()
-    expect(audio.getAttribute('src')).toBe(streamUrl(trackB.path))
+    const nextAudio = document.querySelector('audio')!
+    expect(nextAudio.getAttribute('src')).toBe(streamUrl(trackB.path))
     expect(playSpy.mock.calls.length).toBeGreaterThanOrEqual(2)
   })
 
@@ -756,8 +769,10 @@ describe('播放失败恢复与自动跳过', () => {
     const audio = document.querySelector('audio')!
     act(() => { audio.dispatchEvent(new Event('error')) })
     expect(rp.player.current).toBe(trackB)
+    await advanceSwitch()
     // 第二首也失败：队列已无候选，停止播放并只给出一条汇总提示
-    act(() => { audio.dispatchEvent(new Event('error')) })
+    const nextAudio = document.querySelector('audio')!
+    act(() => { nextAudio.dispatchEvent(new Event('error')) })
     expect(rp.player.playing).toBe(false)
     expect(rp.player.skipNotice).toBe('队列中的曲目均无法播放，已停止播放')
     expect(rp.player.playError).toBeNull()
@@ -790,7 +805,9 @@ describe('播放失败恢复与自动跳过', () => {
     act(() => { rp.player.toggle() })
     expect(rp.player.playError).toBeNull()
     expect(rp.player.playing).toBe(true)
-    expect(audio.getAttribute('src')).toBe(streamUrl(trackA.path))
+    // 错误态重试会重建播放对象：新元素重新设置源并播放
+    const retryAudio = document.querySelector('audio')!
+    expect(retryAudio.getAttribute('src')).toBe(streamUrl(trackA.path))
     expect(playSpy.mock.calls.length).toBe(callsBefore + 1)
   })
 
@@ -852,6 +869,59 @@ describe('播放失败恢复与自动跳过', () => {
       await Promise.resolve()
     })
     expect(revokeSpy).toHaveBeenCalledWith('blob:late')
+    // 切歌防抖到期后创建新播放对象
+    await advanceSwitch()
+    expect(document.querySelector('audio')!.getAttribute('src')).toBe(streamUrl(trackB.path))
+  })
+
+  it('TestSwitchRetiresOldAudioAndDebouncesRapidSwitches', async () => {
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play')
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause')
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA, trackB, trackC], 0) })
+    const oldAudio = document.querySelector('audio')!
+    expect(oldAudio.getAttribute('src')).toBe(streamUrl(trackA.path))
+
+    // 200ms 内连续切到 B、C：中间曲目 B 不应被创建或播放
+    act(() => { rp.player.play([trackA, trackB, trackC], 1) })
+    act(() => { rp.player.play([trackA, trackB, trackC], 2) })
+    // 旧播放对象立即暂停、断开源并移出 DOM
+    expect(pauseSpy).toHaveBeenCalled()
+    expect(oldAudio.getAttribute('src')).toBeNull()
+    expect(document.querySelector('audio')).toBeNull()
+
+    await advanceSwitch()
+    const newAudio = document.querySelector('audio')!
+    expect(newAudio).not.toBe(oldAudio)
+    expect(newAudio.getAttribute('src')).toBe(streamUrl(trackC.path))
+    // 仅创建了初始曲目与最终曲目的播放对象，B 从未真正播放
+    expect(playSpy).toHaveBeenCalledTimes(2)
+
+    // 旧对象迟到的事件不再影响当前播放
+    act(() => { oldAudio.dispatchEvent(new Event('error')) })
+    expect(rp.player.current).toBe(trackC)
+    expect(rp.player.playing).toBe(true)
+    expect(rp.player.playError).toBeNull()
+  })
+
+  it('TestApeOldBlobRevokedOnSwitch', async () => {
+    const apeTrack: Track = { path: 'old.ape', name: 'old.ape', media: null }
+    decodeApeMock.mockResolvedValue('blob:old-ape')
+    const revokeSpy = vi.fn()
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: revokeSpy,
+    })
+    const rp = renderPlayer()
+    act(() => { rp.player.play([apeTrack, trackB], 0) })
+    await waitFor(() => {
+      expect(document.querySelector('audio')!.getAttribute('src')).toBe('blob:old-ape')
+    })
+    // 切歌时旧 APE 的 Blob URL 立即回收
+    act(() => { rp.player.play([apeTrack, trackB], 1) })
+    expect(revokeSpy).toHaveBeenCalledWith('blob:old-ape')
+    await advanceSwitch()
     expect(document.querySelector('audio')!.getAttribute('src')).toBe(streamUrl(trackB.path))
   })
 

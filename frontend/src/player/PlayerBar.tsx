@@ -130,9 +130,6 @@ export function PlayerBar() {
     setCoverFailed(false)
   }, [current?.path])
 
-  // 无播放内容时底栏整体不渲染
-  if (!current) return null
-
   // 点击模式按钮：在四种模式间循环切换
   const cycleMode = () => {
     const nextIdx = (MODE_CYCLE.indexOf(mode) + 1) % MODE_CYCLE.length
@@ -205,10 +202,10 @@ export function PlayerBar() {
 
   return (
     <footer className="player-bar">
-      {/* 左侧组：封面 + 标题/歌手，固定宽度不参与中部伸缩 */}
+      {/* 左侧组：封面 + 标题/歌手，固定宽度不参与中部伸缩；无曲目时展示空态占位 */}
       <div className="player-left">
         {/* 封面：有内嵌封面且未加载失败时显示图片，否则显示音符占位 */}
-        {current.media !== null && current.media.hasCover && !coverFailed ? (
+        {current !== null && current.media !== null && current.media.hasCover && !coverFailed ? (
           <img
             className="player-cover"
             src={coverUrl(current.path)}
@@ -218,26 +215,32 @@ export function PlayerBar() {
         ) : (
           <span className="player-cover-placeholder" aria-hidden="true">🎵</span>
         )}
-        {/* 标题与歌手：标签缺失时回退文件名与"未知歌手" */}
+        {/* 标题与歌手：标签缺失时回退文件名与"未知歌手"；无曲目时显示空态 */}
         <div className="player-meta">
-          <span className="player-title">{current.media?.title || current.name}</span>
-          <span className="player-artist">{current.media?.artist || '未知歌手'}</span>
+          <span className="player-title">
+            {current === null ? '未在播放' : (current.media?.title || current.name)}
+          </span>
+          <span className="player-artist">
+            {current === null ? '暂无歌曲' : (current.media?.artist || '未知歌手')}
+          </span>
         </div>
-        {/* 当前曲目收藏开关：与歌曲行使用同一收藏上下文 */}
-        <FavoriteTrackButton
-          track={{
-            path: current.path,
-            name: current.name,
-            title: current.media?.title ?? '',
-          }}
-          className="player-favorite"
-        />
+        {/* 当前曲目收藏开关：与歌曲行使用同一收藏上下文；无曲目时不渲染 */}
+        {current !== null && (
+          <FavoriteTrackButton
+            track={{
+              path: current.path,
+              name: current.name,
+              title: current.media?.title ?? '',
+            }}
+            className="player-favorite"
+          />
+        )}
       </div>
       {/* 中部组：上层控制按钮，下层进度条与时间显示，占满剩余宽度 */}
       <div className="player-center">
         {/* 控制区：上一首 / 播放暂停（暂停态显示播放三角，不显示暂停图标）/ 停止 / 下一首 */}
         <div className="player-controls">
-          <button type="button" className="player-btn" aria-label="上一首" onClick={prev}>
+          <button type="button" className="player-btn" aria-label="上一首" onClick={prev} disabled={current === null}>
             <PrevIcon />
           </button>
           <button
@@ -245,13 +248,14 @@ export function PlayerBar() {
             className="player-btn"
             aria-label={playing ? '暂停' : '播放'}
             onClick={toggle}
+            disabled={current === null}
           >
             {playing ? <PauseIcon /> : <PlayIcon />}
           </button>
-          <button type="button" className="player-btn" aria-label="停止" onClick={stop}>
+          <button type="button" className="player-btn" aria-label="停止" onClick={stop} disabled={current === null}>
             <StopIcon />
           </button>
-          <button type="button" className="player-btn" aria-label="下一首" onClick={next}>
+          <button type="button" className="player-btn" aria-label="下一首" onClick={next} disabled={current === null}>
             <NextIcon />
           </button>
         </div>
@@ -266,6 +270,7 @@ export function PlayerBar() {
             max={duration || 0}
             step="any"
             value={Math.min(position, duration || 0)}
+            disabled={current === null}
             onChange={(e) => { seek(Number(e.target.value)) }}
           />
           {/* 时间显示：mm:ss / mm:ss（时长未知时右侧为 --:--） */}
@@ -285,6 +290,7 @@ export function PlayerBar() {
             title={`播放模式：${MODE_META[mode].label}（长按选择）`}
             aria-haspopup="menu"
             aria-expanded={modeMenuOpen}
+            disabled={current === null}
             onClick={handleModeClick}
             onPointerDown={handleModePointerDown}
             onPointerMove={handleModePointerMove}

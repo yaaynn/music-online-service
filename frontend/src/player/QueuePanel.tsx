@@ -1,7 +1,7 @@
 // 当前播放面板：右侧抽屉展示当前队列，支持切歌、移除单曲与清空队列；
 // 打开时锁定 Tab 焦点、支持 Esc 与遮罩关闭，关闭后把焦点还给打开前的元素
 import { useEffect, useRef, useState } from 'react'
-import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { usePlayer } from './PlayerContext'
 import { useCurrentTrackScroll } from './useCurrentTrackScroll'
 import { Button } from '../components/Button'
@@ -177,6 +177,10 @@ export function QueuePanel() {
   // 全选状态：队列非空且所有下标都已选中
   const allSelected = queue.length > 0 && selected.size === queue.length
 
+  // 序号列宽度按队列最大序号位数计算：至少保留 2 位宽度，避免长队列序号与标题重叠
+  const indexDigits = Math.max(2, String(queue.length).length)
+  const listStyle = { '--queue-index-digits': indexDigits } as CSSProperties
+
   // 切换单项选择
   const toggleSelected = (i: number) => {
     setSelected((prev) => {
@@ -269,7 +273,7 @@ export function QueuePanel() {
         {queue.length === 0 ? (
           <p className="queue-empty">当前播放列表是空的</p>
         ) : (
-          <ul className="queue-list" ref={listRef}>
+          <ul className="queue-list" ref={listRef} style={listStyle}>
             {queue.map((track, i) => {
               // 展示用的标题与歌手：标签缺失时回退文件名与"未知歌手"
               const title = track.media?.title || track.name
