@@ -70,9 +70,10 @@ chmod +x deploy.sh
 | --- | --- | --- |
 | `config.toml` | `/config/config.toml` | 配置，首次部署自动生成 |
 | `certs/` | `/certs` | HTTPS 证书与私钥，**不要外传** |
-| `data/` | `/data` | SQLite 数据库与 `jwt_secret`，**必须备份** |
+| `data/` | `/data` | SQLite 数据库、`jwt_secret` 与插件数据，**必须备份** |
 | `storage/` | `/storage` | 上传文件与回收站，**必须备份** |
 | `cache/` | `/cache` | 标签/封面缓存，可删除重建 |
+| `plugins/` | `/plugins` | 插件清单、WASM 与页面，只读挂载 |
 
 这些目录都在解压目录内。停止或删除容器不会丢数据，只有手动删除目录才会。
 
@@ -93,9 +94,22 @@ listen = ":38472"
 
 ### 5.2 信任自签名证书
 
-证书位于 `certs/cert.pem`。不信任时浏览器会拦截，桌面客户端也无法连接。
+证书位于 `certs/cert.pem`。不信任时浏览器会拦截，桌面客户端也会拒绝连接。
 
-macOS：
+**桌面客户端（推荐）**：连接 HTTPS 地址时，客户端会弹出证书确认框，显示主体、有效期与 SHA-256 指纹。确认是自家服务器后，可选择「仅本次信任」或「始终信任此证书」：
+
+- 「仅本次」不落盘，退出客户端后失效；
+- 「始终信任」只在当前客户端内按「地址 + 指纹」固定，不修改系统钥匙串；
+- 服务器重新签发证书后指纹变化，客户端会重新要求确认；
+- 可在「设置 → 服务器证书」查看已信任记录并撤销。
+
+首次信任前，建议在服务器上核对指纹：
+
+```bash
+openssl x509 -noout -fingerprint -sha256 -in certs/cert.pem
+```
+
+**浏览器访问**：浏览器没有应用内信任入口，需要把证书加入系统信任，或使用受信任证书的反向代理。macOS 系统信任命令如下（影响整台机器，按需使用）：
 
 ```bash
 # 在树莓派上把证书复制到 Mac
@@ -108,7 +122,7 @@ sudo security add-trusted-cert -d -r trustRoot \
 
 也可以双击 `cert.pem`，在「钥匙串访问」中添加到「系统」，并把信任设置为「始终信任」。
 
-Windows / iOS / Android：把 `cert.pem` 安装到系统证书存储并设为受信任。
+Windows / iOS / Android 浏览器同理，需要把 `cert.pem` 安装到系统证书存储并设为受信任。
 
 > 证书的 SAN 包含生成时的服务器 IP、主机名与 localhost。通过其他地址访问会提示证书不匹配。
 
@@ -152,9 +166,19 @@ path = "/libraries/music"
 
 只读库支持浏览、播放和下载，不接受上传或修改；`:ro` 挂载可避免服务端误写。
 
+### 5.6 插件
+
+发布包自带 `plugins/` 目录（只读挂载到容器的 `/plugins`），内置一个默认停用的示例下载器。
+
+- 在网页侧栏进入「插件」，确认来源可信后手动启用
+- 插件在独立 WASM 沙箱中运行，只能使用清单声明的 `http`（下载代理）与 `import`（导入存储）能力
+- 网络访问由 `allowed_hosts` 白名单约束；下载文件先落在 `data/plugins/<插件id>/`，再由主程序校验后导入
+- 停用插件立即生效；插件代码更新后重启容器即可重新加载
+- 自行安装插件：把插件目录（含 `plugin.toml`、`plugin.wasm`）放入 `plugins/`，重启服务
+
 ## 6. 备份与恢复
 
-菜单「8. 备份数据」会自动停机、打包 `config.toml`、`data/`、`storage/`，然后恢复服务，生成 `backup-日期-时间.tar.gz`。
+菜单「8. 备份数据」会自动停机、打包 `config.toml`、`data/`、`storage/`、`plugins/`，然后恢复服务，生成 `backup-日期-时间.tar.gz`。
 
 手动备份：
 
@@ -218,7 +242,7 @@ chmod +x deploy.sh
 
 **浏览器提示「您的连接不是私密连接」或客户端证书错误**
 
-自签名证书尚未被信任，按 5.2 安装 `certs/cert.pem`；IP 变化后需重新签发并重新信任。
+自签名证书尚未被信任：桌面客户端在证书确认框中选择信任；浏览器按 5.2 安装 `certs/cert.pem`。IP 变化后需重新签发并重新确认。
 
 **修改了端口但访问不了**
 
@@ -231,7 +255,7 @@ chmod +x deploy.sh
 **上传、重命名、删除报 permission denied**
 
 ```bash
-sudo chown -R 10001:10001 data storage cache
+sudo chown -R 1000:1000 data storage cache
 ```
 
 然后菜单「4. 重启服务」。

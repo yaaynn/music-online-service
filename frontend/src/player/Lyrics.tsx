@@ -7,7 +7,8 @@ import { fetchLyrics } from '../api/media'
 import { LyricsSearchDialog } from './LyricsSearchDialog'
 import { KaraokeText } from './KaraokeText'
 import { lineEndTime, lineProgress, translationAt } from './lyricsTiming'
-import { notifyLyricsChanged } from './lyricsEvents'
+import { notifyLyricsChanged, subscribeLyricsChanged } from './lyricsEvents'
+import { getLocalItem, setLocalItem } from '../shared/localStore'
 
 // 组件入参：当前曲目相对路径、标签歌名/歌手（用于歌词搜索预填）、
 // 当前播放秒数、曲目总时长、点击同步歌词行时的跳转回调
@@ -29,12 +30,8 @@ const MODE_STORAGE_KEY = 'music-online-lyrics-mode'
 
 // 读取本机展示方式；存储不可用或值非法时回退为「两者」
 function readMode(): DisplayMode {
-  try {
-    const raw = localStorage.getItem(MODE_STORAGE_KEY)
-    if (raw === 'both' || raw === 'original' || raw === 'translation') return raw
-  } catch {
-    // 隐私模式等环境不可用：使用默认值即可
-  }
+  const raw = getLocalItem(MODE_STORAGE_KEY)
+  if (raw === 'both' || raw === 'original' || raw === 'translation') return raw
   return 'both'
 }
 
@@ -86,12 +83,22 @@ export function Lyrics({ path, title = '', artist = '', position, onSeek, durati
 
   // 展示方式变化时写入本机存储
   useEffect(() => {
-    try {
-      localStorage.setItem(MODE_STORAGE_KEY, mode)
-    } catch {
-      // 存储不可用时仅本次生效
-    }
+    setLocalItem(MODE_STORAGE_KEY, mode)
   }, [mode])
+
+  // 歌词变更广播（本页搜索绑定、桌面歌词搜索窗绑定等）：递增重载计数触发重新拉取，
+  // 否则从其他入口绑定新歌词后主界面仍停留在旧歌词
+  useEffect(() => subscribeLyricsChanged(() => {
+    setReloadToken((n) => n + 1)
+  }), [])
+
+  // 桌面端主进程转发的歌词变更（桌面歌词搜索窗绑定/解绑）：与本地事件同样重新拉取
+  useEffect(() => {
+    const unsubscribe = window.mosDesktop?.onLyricsChanged?.(() => {
+      setReloadToken((n) => n + 1)
+    })
+    return () => { unsubscribe?.() }
+  }, [])
 
   // 曲目变化（或绑定成功后）：复位滚动、清空旧歌词并发起新请求；
   // cancelled 标记用于忽略旧请求的迟到响应，避免切歌后串台显示上一首歌词
@@ -206,8 +213,7 @@ export function Lyrics({ path, title = '', artist = '', position, onSeek, durati
       artist={artist}
       onClose={() => { setDialogOpen(false) }}
       onBound={() => {
-        setReloadToken((n) => n + 1)
-        // 通知桌面歌词桥接：绑定后立即刷新，不用切换歌曲
+        // 广播歌词变更：本组件订阅后重新拉取，同时通知桌面歌词桥接立即刷新
         notifyLyricsChanged()
       }}
     />

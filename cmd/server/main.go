@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -26,9 +27,11 @@ import (
 	"music-online-service/internal/lyrics"
 	"music-online-service/internal/media"
 	"music-online-service/internal/playback"
+	"music-online-service/internal/plugins"
 	"music-online-service/internal/roots"
 	"music-online-service/internal/settings"
 	"music-online-service/internal/tagfix"
+	"music-online-service/internal/version"
 	"music-online-service/web"
 )
 
@@ -60,6 +63,7 @@ func main() {
 //   - 其余全部 API（files/trash/upload/media/auth 的 logout/me）注册到子 mux，
 //     整体经 auth.RequireAuth 挂到根 mux 的 /api/ 前缀（Go 1.22 路由按特异性匹配，
 //     精确模式优先于前缀模式，login 不受 /api/ 鉴权拦截）；
+//   - /client-update/ 前缀由 web.UpdateHandler 下发客户端前端热更新清单与文件（免鉴权）；
 //   - 其余路径交给 web.Handler（embed 静态资源 + SPA fallback）。
 func run(configPath string) error {
 	// 配置加载：空 jwt_secret 会在此时读取或生成落盘
@@ -198,6 +202,26 @@ func run(configPath string) error {
 
 	// 运行时设置：离线模式与自动加载歌词（修改后立即生效）
 	settingsH := settings.NewHandler(settingsStore)
+	// 插件系统：WASM 沙箱运行插件，能力（下载代理/导入）由核心校验后代为执行。
+	// 初始化失败（目录不可写等）不阻止服务启动，只禁用插件功能并告警；
+	// 单个插件清单或 WASM 编译失败由管理器内部跳过。
+	pluginMgr, pluginErr := plugins.NewManager(context.Background(), plugins.Options{
+		Dir:        cfg.PluginsDir,
+		DataDir:    cfg.PluginDataDir,
+		StorageDir: cfg.StorageDir,
+		Offline:    settingsStore.OfflineMode,
+		OnChange:   libraryH.Invalidate,
+	})
+	if pluginErr != nil {
+		fmt.Fprintf(os.Stderr, "插件系统不可用，已跳过: %v\n", pluginErr)
+	} else {
+		defer pluginMgr.Close()
+	}
+	var pluginsH http.Handler
+	if pluginMgr != nil {
+		pluginsH = plugins.NewHandler(pluginMgr)
+	}
+
 	// 受保护 API 子路由：全部 /api/* 业务先在此按前缀分发到对应处理器
 	// （子 mux 收到的是完整原始路径，故模式与各处理器内部注册的路径一致）
 	apiMux := http.NewServeMux()
@@ -216,16 +240,32 @@ func run(configPath string) error {
 	apiMux.Handle("/api/player", playbackH)       // 跨设备播放快照读取/写入（精确路径）
 	apiMux.Handle("/api/player/", playbackH)      // 播放进度上报（子树）
 	apiMux.Handle("/api/settings", settingsH)     // 运行时设置：离线模式/自动加载歌词（精确路径）
+	// 插件管理与动作执行；插件系统初始化失败时不注册，接口返回 404
+	if pluginsH != nil {
+		apiMux.Handle("/api/plugins", pluginsH)
+		apiMux.Handle("/api/plugins/", pluginsH)
+	}
 	apiMux.Handle("POST /api/auth/logout", authH)
 	apiMux.Handle("GET /api/auth/me", authH)
 
 	// 根路由：/api/ 前缀统一套鉴权中间件（Bearer 头或 Cookie 任一通过即可）
 	mux := http.NewServeMux()
 	mux.Handle("/api/", auth.RequireAuth(cfg.JWTSecret, apiMux))
+	// 版本信息：无需登录，登录页也要用它判断客户端与服务端协议是否兼容
+	mux.Handle("GET /api/version", version.Handler())
 	// 登录与刷新精确注册在根 mux：二者都无需有效访问令牌
 	// （特异性高于 /api/ 前缀模式，不会被 RequireAuth 拦截）
 	mux.Handle("POST /api/auth/login", authH)
 	mux.Handle("POST /api/auth/refresh", authH)
+	// 插件自定义页面：静态资源不经过鉴权（sandbox iframe 无法携带令牌），
+	// 处理器内部只允许访问清单声明的 ui 目录，并防止路径穿越。
+	// 插件页面的动作调用由前端 postMessage 桥接，插件本身拿不到访问令牌。
+	if pluginMgr != nil {
+		mux.Handle("/plugin-ui/", pluginMgr.UIHandler())
+	}
+	// 客户端前端热更新：清单与文件同样不经过鉴权（客户端登录前就要判断是否更新），
+	// 前缀比 "/" 更具体，Go 1.22 路由会优先匹配，不会被站点静态资源吞掉
+	mux.Handle("/client-update/", web.UpdateHandler())
 	// 其余路径交给静态资源服务（embed 前端 + SPA 回退）
 	mux.Handle("/", web.Handler())
 

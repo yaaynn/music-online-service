@@ -1,7 +1,7 @@
 // 播放器上下文测试：换源播放、队列推进（顺序/循环/随机）、播放暂停交替与错误兜底
 // 音频元素的真实行为依赖 setup.ts 中的 HTMLMediaElement 桩（play/pause/load 空实现），
 // 调用记录通过 vi.spyOn 包裹桩获得；属性赋值（src/currentTime）直接读元素属性断言
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import { http, HttpResponse } from 'msw'
@@ -13,6 +13,15 @@ import { FavoritesProvider } from '../collection/FavoritesContext'
 import { PlayerBar } from './PlayerBar'
 import type { Track } from './PlayerContext'
 import { server } from '../test/msw-handlers'
+import { ApeFetchError, decodeApeToWavUrl } from './apeDecode'
+import { AUTO_SKIP_STORAGE_KEY } from './state'
+
+// APE 解码在播放器测试中统一 mock：避免 jsdom 内实例化 WASM 解码器
+vi.mock('./apeDecode', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./apeDecode')>()
+  return { ...actual, decodeApeToWavUrl: vi.fn() }
+})
+const decodeApeMock = vi.mocked(decodeApeToWavUrl)
 
 // 构造标签信息（专辑/封面缺省为零值）
 function mediaOf(title: string, artist: string): MediaInfo {
@@ -400,9 +409,9 @@ describe('播放器队列持久化与移除', () => {
   it('TestPersistQueueImmediately', () => {
     const rp = renderPlayer()
     act(() => { rp.player.play([trackA, trackB], 0) })
-    // 队列/下标/模式变化立即落盘，内容恰好为五个字段（duration 不入库）
+    // 队列/下标/模式变化立即落盘，内容恰好为三个字段（进度不入库）
     const saved = readSaved()
-    expect(Object.keys(saved).sort()).toEqual(['index', 'mode', 'position', 'queue', 'revision'])
+    expect(Object.keys(saved).sort()).toEqual(['index', 'mode', 'queue'])
     expect(saved.index).toBe(0)
     expect(saved.mode).toBe('ordered')
     expect((saved.queue as Track[]).map((t) => t.path)).toEqual(['a.mp3', 'b.mp3'])
@@ -415,23 +424,22 @@ describe('播放器队列持久化与移除', () => {
   })
 
   it('TestRestoreFromStorageWithoutAutoplay', () => {
-    // 预置刷新前的状态：当前曲为 B、模式 loop、进度 42 秒
+    // 预置刷新前的状态：当前曲为 B、模式 loop（旧快照里的 position 字段被忽略）
     presetSaved({ queue: [trackA, trackB], index: 1, mode: 'loop', position: 42 })
     const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play')
     const rp = renderPlayer()
-    // 队列/当前曲/模式/进度均恢复，但不自动播放
+    // 队列/当前曲/模式恢复，但不自动播放，进度也不恢复（从 0 开始）
     expect(rp.player.queue.map((t) => t.path)).toEqual(['a.mp3', 'b.mp3'])
     expect(rp.player.current?.path).toBe('b.mp3')
     expect(rp.player.mode).toBe('loop')
-    expect(rp.player.position).toBe(42)
+    expect(rp.player.position).toBe(0)
     expect(rp.player.playing).toBe(false)
     expect(playSpy).not.toHaveBeenCalled()
     const audio = document.querySelector('audio')!
-    // 仅设置 src 指向恢复曲目的流地址，不发起 play()
+    // 仅设置 src 指向恢复曲目的流地址，不发起 play()，也不设置进度
     expect(audio.getAttribute('src')).toBe(streamUrl('b.mp3'))
-    // 元数据就绪后把恢复的进度同步到音频元素（依然不播放）
     act(() => { audio.dispatchEvent(new Event('loadedmetadata')) })
-    expect(audio.currentTime).toBe(42)
+    expect(audio.currentTime).toBe(0)
     expect(playSpy).not.toHaveBeenCalled()
   })
 
@@ -540,8 +548,8 @@ describe('播放器队列持久化与移除', () => {
     expect(rp.player.duration).toBe(0)
     expect(rp.player.playError).toBeNull()
     expect(pauseSpy).toHaveBeenCalled()
-    // revision 由服务端同步进度写入，具体值不属于本用例断言范围
-    expect(readSaved()).toMatchObject({ queue: [], index: -1, mode: 'ordered', position: 0 })
+    // 快照只保留播放列表/下标/模式
+    expect(readSaved()).toMatchObject({ queue: [], index: -1, mode: 'ordered' })
   })
 
   it('TestClearQueueResetsAllState', async () => {
@@ -562,32 +570,23 @@ describe('播放器队列持久化与移除', () => {
     expect(rp.player.duration).toBe(0)
     expect(rp.player.playError).toBeNull()
     expect(pauseSpy).toHaveBeenCalled()
-    // revision 由服务端同步进度写入，具体值不属于本用例断言范围
-    expect(readSaved()).toMatchObject({ queue: [], index: -1, mode: 'ordered', position: 0 })
+    // 快照只保留播放列表/下标/模式
+    expect(readSaved()).toMatchObject({ queue: [], index: -1, mode: 'ordered' })
   })
 
-  it('TestPositionPersistThrottled', () => {
-    vi.useFakeTimers()
+  it('TestProgressNotPersisted', () => {
+    // 播放进度不保存：timeupdate 只更新界面状态，不写入本地快照
     const rp = renderPlayer()
     act(() => { rp.player.play([trackA], 0) })
     const audio = document.querySelector('audio')!
-    // 第一次 timeupdate：进度立即反映到状态，但 1s 窗口内不写盘
     act(() => {
-      audio.currentTime = 3
+      audio.currentTime = 12
       audio.dispatchEvent(new Event('timeupdate'))
     })
-    expect(rp.player.position).toBe(3)
-    expect(readSaved().position).toBe(0)
-    // 窗口中途第二次 timeupdate：仍不写盘（尾部节流）
-    act(() => { vi.advanceTimersByTime(600) })
-    act(() => {
-      audio.currentTime = 7
-      audio.dispatchEvent(new Event('timeupdate'))
-    })
-    expect(readSaved().position).toBe(0)
-    // 满 1s 后写入窗口内的最新进度
-    act(() => { vi.advanceTimersByTime(400) })
-    expect(readSaved().position).toBe(7)
+    expect(rp.player.position).toBe(12)
+    const saved = readSaved()
+    expect(saved.position).toBeUndefined()
+    expect(Object.keys(saved).sort()).toEqual(['index', 'mode', 'queue'])
   })
 })
 
@@ -650,7 +649,7 @@ describe('播放器队列批量移除', () => {
     expect(rp.player.current).toBeNull()
     expect(rp.player.playing).toBe(false)
     expect(pauseSpy).toHaveBeenCalled()
-    expect(readSaved()).toMatchObject({ queue: [], index: -1, position: 0 })
+    expect(readSaved()).toMatchObject({ queue: [], index: -1, mode: 'ordered' })
   })
 
   it('TestRemoveManyIgnoresInvalidIndices', () => {
@@ -665,67 +664,23 @@ describe('播放器队列批量移除', () => {
   })
 })
 
-// 播放状态跨端同步：启动水合采用服务端快照、本机变更推送、storage 事件跟随其他标签页、
-// 切回页面拉取更新版本以及进度上报；所有采用远端的分支都不得自动发声
-describe('播放状态跨端同步', () => {
+// 本地状态持久化：其他标签页快照跟随与音量偏好跨启动保留；
+// 不保存进度，也不与服务端同步播放状态
+describe('本地状态持久化', () => {
   afterEach(() => {
     // 恢复 Date.now / HTMLMediaElement 原型等 spy，避免用例间串扰
     vi.restoreAllMocks()
-  })
-
-  it('TestStartupAdoptsNewerRemoteSnapshot', async () => {
-    // 本机快照 revision 1，服务端 revision 2：启动后采用服务端队列、模式与进度
-    presetSaved({ queue: [trackA], index: 0, mode: 'ordered', position: 10, revision: 1 })
-    server.use(http.get('*/api/player', () => HttpResponse.json({
-      queue: [trackB, trackA], index: 0, mode: 'loop', position: 30, revision: 2,
-    })))
-    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play')
-    const rp = renderPlayer()
-
-    // 首帧先按本地快照恢复
-    expect(rp.player.current?.path).toBe('a.mp3')
-    // 水合完成后切换为远端队列与当前曲
-    await waitFor(() => { expect(rp.player.current?.path).toBe('b.mp3') })
-    expect(rp.player.queue.map((t) => t.path)).toEqual(['b.mp3', 'a.mp3'])
-    expect(rp.player.mode).toBe('loop')
-    expect(rp.player.position).toBe(30)
-    // 播放/暂停属于本机行为：采用远端状态必须保持暂停
-    expect(rp.player.playing).toBe(false)
-
-    // 音频源换成远端当前曲，元数据就绪后恢复远端进度
-    const audio = document.querySelector('audio')!
-    expect(audio.getAttribute('src')).toBe(streamUrl('b.mp3'))
-    act(() => { audio.dispatchEvent(new Event('loadedmetadata')) })
-    expect(audio.currentTime).toBe(30)
-    // 全程不得自动播放
-    expect(playSpy).not.toHaveBeenCalled()
-  })
-
-  it('TestPlayPushesSnapshotToServer', async () => {
-    let body: Record<string, unknown> | null = null
-    server.use(http.put('*/api/player', async ({ request }) => {
-      body = await request.json() as Record<string, unknown>
-      return HttpResponse.json({ revision: 1 })
-    }))
-    const rp = renderPlayer()
-    act(() => { rp.player.play([trackA, trackB], 0) })
-
-    // 启动水合完成后（服务端为空且本地有队列时作为种子）或队列变化时推送整份快照
-    await waitFor(() => { expect(body).not.toBeNull() })
-    expect((body!.queue as Array<{ path: string }>).map((t) => t.path)).toEqual(['a.mp3', 'b.mp3'])
-    expect(body!.index).toBe(0)
-    expect(body!.mode).toBe('ordered')
   })
 
   it('TestStorageEventAdoptsOtherTabSnapshot', () => {
     const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play')
     const rp = renderPlayer()
     act(() => { rp.player.play([trackA], 0) })
-    // 本机 play 的调用不计入断言：只关注后续远端采用是否触发播放
+    // 本机 play 的调用不计入断言：只关注后续采用是否触发播放
     playSpy.mockClear()
 
     // 模拟另一个标签页写入同一快照后派发的 storage 事件
-    const remote = { queue: [trackB, trackC], index: 1, mode: 'shuffle', position: 12, revision: 3 }
+    const remote = { queue: [trackB, trackC], index: 1, mode: 'shuffle' }
     act(() => {
       window.dispatchEvent(new StorageEvent('storage', {
         key: 'mos:player',
@@ -736,47 +691,178 @@ describe('播放状态跨端同步', () => {
     expect(rp.player.queue.map((t) => t.path)).toEqual(['b.mp3', 'c.mp3'])
     expect(rp.player.current?.path).toBe('c.mp3')
     expect(rp.player.mode).toBe('shuffle')
-    expect(rp.player.position).toBe(12)
+    // 进度不恢复，采用其他标签页的队列同样不得自动播放
+    expect(rp.player.position).toBe(0)
     expect(rp.player.playing).toBe(false)
     expect(document.querySelector('audio')!.getAttribute('src')).toBe(streamUrl('c.mp3'))
-    // 采用其他标签页的队列同样不得自动播放
     expect(playSpy).not.toHaveBeenCalled()
   })
 
-  it('TestFocusPullAdoptsNewerRevision', async () => {
+  it('TestVolumePersistedAndRestored', () => {
     const rp = renderPlayer()
-    act(() => { rp.player.play([trackA], 0) })
+    act(() => { rp.player.setVolume(0.35) })
+    expect(rp.player.volume).toBe(0.35)
+    expect(localStorage.getItem('music-online-volume')).toBe('0.35')
+    expect(document.querySelector('audio')!.volume).toBe(0.35)
 
-    // 把时钟拨到 30 秒节流窗口之外，再模拟切回页面
-    const base = Date.now()
-    vi.spyOn(Date, 'now').mockReturnValue(base + 31_000)
-    server.use(http.get('*/api/player', () => HttpResponse.json({
-      queue: [trackB], index: 0, mode: 'loop', position: 7, revision: 9,
-    })))
-    act(() => { window.dispatchEvent(new Event('focus')) })
+    // 重新挂载：音量偏好从本地存储恢复并应用到音频元素
+    cleanup()
+    const rp2 = renderPlayer()
+    expect(rp2.player.volume).toBe(0.35)
+    expect(document.querySelector('audio')!.volume).toBe(0.35)
+  })
+})
 
-    await waitFor(() => { expect(rp.player.current?.path).toBe('b.mp3') })
-    expect(rp.player.mode).toBe('loop')
+// 播放失败恢复与自动跳过：开关默认关闭；开启后坏文件自动跳过并防止全部失败时死循环
+describe('播放失败恢复与自动跳过', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    decodeApeMock.mockReset()
+    Reflect.deleteProperty(URL, 'createObjectURL')
+    Reflect.deleteProperty(URL, 'revokeObjectURL')
+  })
+
+  it('TestAutoSkipDisabledByDefaultShowsError', async () => {
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA, trackB], 0) })
+    const audio = document.querySelector('audio')!
+    act(() => { audio.dispatchEvent(new Event('error')) })
+    // 默认关闭：展示格式错误提示，不自动切歌
+    await waitFor(() => { expect(rp.player.playError).toBe(trackA) })
+    expect(rp.player.current).toBe(trackA)
     expect(rp.player.playing).toBe(false)
   })
 
-  it('TestSeekReportsPositionImmediately', async () => {
-    let body: Record<string, unknown> | null = null
-    server.use(http.put('*/api/player/position', async ({ request }) => {
-      body = await request.json() as Record<string, unknown>
-      return HttpResponse.json({ updated: true })
-    }))
-    // 本机与服务端结构一致但服务端 revision 更高：水合只对齐进度并回写 revision，
-    // 可据此等到水合结束（进度上报依赖水合完成）
-    presetSaved({ queue: [trackA], index: 0, mode: 'ordered', position: 0, revision: 0 })
-    server.use(http.get('*/api/player', () => HttpResponse.json({
-      queue: [trackA], index: 0, mode: 'ordered', position: 0, revision: 4,
-    })))
+  it('TestAutoSkipEnabledSkipsFailedTrack', async () => {
+    localStorage.setItem(AUTO_SKIP_STORAGE_KEY, '1')
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play')
     const rp = renderPlayer()
-    await waitFor(() => { expect(readSaved().revision).toBe(4) })
+    act(() => { rp.player.play([trackA, trackB], 0) })
+    const audio = document.querySelector('audio')!
+    act(() => { audio.dispatchEvent(new Event('error')) })
+    // 开启后直接跳到下一首并继续播放，不弹出单曲错误提示
+    expect(rp.player.current).toBe(trackB)
+    expect(rp.player.playing).toBe(true)
+    expect(rp.player.playError).toBeNull()
+    expect(audio.getAttribute('src')).toBe(streamUrl(trackB.path))
+    expect(playSpy.mock.calls.length).toBeGreaterThanOrEqual(2)
+  })
 
-    act(() => { rp.player.seek(20) })
-    await waitFor(() => { expect(body).not.toBeNull() })
-    expect(body).toMatchObject({ index: 0, path: 'a.mp3', position: 20 })
+  it('TestAutoSkipAllFailedStopsWithSummary', async () => {
+    localStorage.setItem(AUTO_SKIP_STORAGE_KEY, '1')
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause')
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA, trackB], 0) })
+    const audio = document.querySelector('audio')!
+    act(() => { audio.dispatchEvent(new Event('error')) })
+    expect(rp.player.current).toBe(trackB)
+    // 第二首也失败：队列已无候选，停止播放并只给出一条汇总提示
+    act(() => { audio.dispatchEvent(new Event('error')) })
+    expect(rp.player.playing).toBe(false)
+    expect(rp.player.skipNotice).toBe('队列中的曲目均无法播放，已停止播放')
+    expect(rp.player.playError).toBeNull()
+    expect(pauseSpy).toHaveBeenCalled()
+    expect(screen.getByText('队列中的曲目均无法播放，已停止播放')).toBeInTheDocument()
+  })
+
+  it('TestAutoSkipInSingleLoopMode', async () => {
+    localStorage.setItem(AUTO_SKIP_STORAGE_KEY, '1')
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA, trackB], 0) })
+    act(() => { rp.player.setMode('single') })
+    const audio = document.querySelector('audio')!
+    act(() => { audio.dispatchEvent(new Event('error')) })
+    // 单曲循环遇到坏文件同样跳过当前曲，避免原地死循环
+    expect(rp.player.current).toBe(trackB)
+    expect(rp.player.playing).toBe(true)
+  })
+
+  it('TestToggleReloadsSourceAfterError', async () => {
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play')
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA], 0) })
+    const audio = document.querySelector('audio')!
+    act(() => { audio.dispatchEvent(new Event('error')) })
+    await waitFor(() => { expect(rp.player.playError).toBe(trackA) })
+    const callsBefore = playSpy.mock.calls.length
+    // 模拟音频元素停留在错误态：再次播放必须重新设置源，而不是直接 play
+    Object.defineProperty(audio, 'error', { configurable: true, value: { code: 4 } })
+    act(() => { rp.player.toggle() })
+    expect(rp.player.playError).toBeNull()
+    expect(rp.player.playing).toBe(true)
+    expect(audio.getAttribute('src')).toBe(streamUrl(trackA.path))
+    expect(playSpy.mock.calls.length).toBe(callsBefore + 1)
+  })
+
+  it('TestPlayRejectionResetsPlaying', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockRejectedValue(new Error('NotSupportedError'))
+    const rp = renderPlayer()
+    act(() => { rp.player.play([trackA], 0) })
+    // play() 被拒绝时不能停留在播放态
+    await waitFor(() => { expect(rp.player.playing).toBe(false) })
+  })
+
+  it('TestApeDecodeSuccessPlaysBlobUrl', async () => {
+    const apeTrack: Track = { path: 'a.ape', name: 'a.ape', media: null }
+    let resolveDecode: (url: string) => void = () => {}
+    decodeApeMock.mockReturnValue(new Promise<string>((resolve) => { resolveDecode = resolve }))
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play')
+    const rp = renderPlayer()
+    act(() => { rp.player.play([apeTrack], 0) })
+    // 解码期间展示加载提示且尚未设置音频源
+    expect(rp.player.decoding).toBe(true)
+    expect(screen.getByText(/正在解码 APE/)).toBeInTheDocument()
+    expect(document.querySelector('audio')!.getAttribute('src')).toBeNull()
+    await act(async () => {
+      resolveDecode('blob:ape-url')
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(rp.player.decoding).toBe(false) })
+    expect(document.querySelector('audio')!.getAttribute('src')).toBe('blob:ape-url')
+    expect(playSpy).toHaveBeenCalled()
+  })
+
+  it('TestApeDecodeFailureShowsFormatError', async () => {
+    const apeTrack: Track = { path: 'bad.ape', name: 'bad.ape', media: null }
+    decodeApeMock.mockRejectedValue(new Error('decode failed'))
+    const rp = renderPlayer()
+    act(() => { rp.player.play([apeTrack], 0) })
+    await waitFor(() => { expect(rp.player.playError).toBe(apeTrack) })
+    expect(rp.player.playing).toBe(false)
+  })
+
+  it('TestApeSwitchCancelsPreviousDecode', async () => {
+    const apeTrack: Track = { path: 'a.ape', name: 'a.ape', media: null }
+    let resolveDecode: (url: string) => void = () => {}
+    decodeApeMock.mockReturnValue(new Promise<string>((resolve) => { resolveDecode = resolve }))
+    const revokeSpy = vi.fn()
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: revokeSpy,
+    })
+    const rp = renderPlayer()
+    act(() => { rp.player.play([apeTrack, trackB], 0) })
+    const signal = decodeApeMock.mock.calls[0][1] as AbortSignal
+    act(() => { rp.player.play([apeTrack, trackB], 1) })
+    expect(signal.aborted).toBe(true)
+    // 迟到的解码结果必须释放，且不得覆盖当前曲目
+    await act(async () => {
+      resolveDecode('blob:late')
+      await Promise.resolve()
+    })
+    expect(revokeSpy).toHaveBeenCalledWith('blob:late')
+    expect(document.querySelector('audio')!.getAttribute('src')).toBe(streamUrl(trackB.path))
+  })
+
+  it('TestApeFetch404AutoSkipsWhenEnabled', async () => {
+    localStorage.setItem(AUTO_SKIP_STORAGE_KEY, '1')
+    const apeTrack: Track = { path: 'missing.ape', name: 'missing.ape', media: null }
+    decodeApeMock.mockRejectedValue(new ApeFetchError(404))
+    const rp = renderPlayer()
+    act(() => { rp.player.play([apeTrack, trackB], 0) })
+    await waitFor(() => { expect(rp.player.current).toBe(trackB) })
+    expect(rp.player.missingNotice).toBeNull()
+    expect(rp.player.playing).toBe(true)
   })
 })

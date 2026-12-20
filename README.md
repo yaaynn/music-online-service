@@ -27,7 +27,7 @@ go run ./cmd/server -adduser alice
 cd deploy
 cp config.docker.toml.example config.toml
 mkdir -p data storage cache
-sudo chown -R 10001:10001 data storage cache
+sudo chown -R 1000:1000 data storage cache
 docker compose up -d --build
 # 创建首个登录用户
 docker compose run --rm music-server -config /config/config.toml -adduser alice
@@ -36,6 +36,12 @@ docker compose run --rm music-server -config /config/config.toml -adduser alice
 浏览器访问 `http://<服务器IP>:8080`，用创建的用户登录即可。
 
 完整的配置说明、只读库、端口调整、升级、备份与排错见 [deploy/README.md](deploy/README.md)。
+
+## 插件
+
+服务支持 WASM 插件：插件在独立沙箱中运行，可通过受控能力下载外部音频并导入音乐库。侧栏「插件」页面提供启停、配置、日志与插件自定义页面入口，仓库内置一个默认停用的示例下载器。
+
+插件安装、清单字段、事件协议、REST API 与页面桥接的完整说明见 [PLUGINS.md](PLUGINS.md)。
 
 ## 打包 Windows 桌面客户端
 

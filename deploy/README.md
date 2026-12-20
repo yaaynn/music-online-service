@@ -301,7 +301,7 @@ sudo chown -R "$(id -u):$(id -g)" /opt/music-server/storage
 
 ```bash
 # 在解压后的发布包根目录执行
-sudo chown -R 10001:10001 data storage cache
+sudo chown -R 1000:1000 data storage cache
 ```
 
 直接运行二进制时执行：

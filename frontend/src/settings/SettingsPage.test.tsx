@@ -46,6 +46,19 @@ describe('应用设置页', () => {
     expect(offline).toBeChecked()
   })
 
+  it('TestAutoSkipToggleDefaultsOffAndPersistsLocally', async () => {
+    render(<SettingsPage />)
+    const autoSkip = await screen.findByRole('switch', { name: '无法播放时自动切换下一首' })
+    // 默认关闭，开启后写入本地存储且不影响服务端设置
+    expect(autoSkip).not.toBeChecked()
+    fireEvent.click(autoSkip)
+    expect(autoSkip).toBeChecked()
+    expect(localStorage.getItem('music-online-auto-skip-unplayable')).toBe('1')
+    fireEvent.click(autoSkip)
+    expect(autoSkip).not.toBeChecked()
+    expect(localStorage.getItem('music-online-auto-skip-unplayable')).toBe('0')
+  })
+
   it('TestServerAddressReadOnlyInBrowser', async () => {
     // 浏览器环境没有桌面桥接：只展示当前来源，不提供输入框与按钮
     render(<SettingsPage />)
@@ -151,6 +164,38 @@ describe('应用设置页', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存并连接' }))
     await waitFor(() => {
       expect(setServerUrl).toHaveBeenCalledWith('http://127.0.0.1:9999')
+    })
+  })
+
+  it('TestTrustedCertificatesListAndRevoke', async () => {
+    // 设置页展示应用内已信任的证书；撤销后立即从列表移除
+    const origin = 'https://192.168.1.10:50700'
+    const listTrustedCertificates = vi.fn().mockResolvedValue([{
+      origin,
+      fingerprint: 'AA:BB:CC:DD',
+      subject: 'music-online-service',
+      issuer: 'music-online-service',
+      addedAt: '2026-12-12T08:00:00.000Z',
+      expiresAt: 2000000000,
+    }])
+    const revokeTrustedCertificate = vi.fn().mockResolvedValue({ ok: true })
+    window.mosDesktop = desktopWith({
+      getServerUrl: vi.fn().mockResolvedValue(origin),
+      listTrustedCertificates,
+      revokeTrustedCertificate,
+    })
+
+    render(<SettingsPage />)
+
+    expect(await screen.findByText(origin)).toBeInTheDocument()
+    expect(screen.getByText('AA:BB:CC:DD')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }))
+
+    await waitFor(() => {
+      expect(revokeTrustedCertificate).toHaveBeenCalledWith(origin)
+    })
+    await waitFor(() => {
+      expect(screen.queryByText(origin)).toBeNull()
     })
   })
 })

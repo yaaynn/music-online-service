@@ -1,7 +1,9 @@
-// 播放器持久化状态：类型定义、形状校验与 localStorage 读写。
-// 从 PlayerContext 抽离，供本机快照与服务端快照共用同一套校验规则，
-// 避免服务端返回非法数据时把页面状态写坏。
+// 播放器本地持久化状态：类型定义、形状校验与本地读写。
+// 只保存播放列表、当前歌曲下标与播放模式；不保存歌曲进度（每次启动从 0 开始）。
+// 桌面端经 localStore 写入 userData 文件（回环端口随机，localStorage 无法跨启动保留），
+// 浏览器端回退到 localStorage。
 import type { MediaInfo } from '../api/files'
+import { getLocalItem, setLocalItem } from '../shared/localStore'
 
 // 播放队列中的单曲：path 用于拼流/封面/下载地址，name 兜底展示，media 为后端解析的标签
 export interface Track {
@@ -13,17 +15,14 @@ export interface Track {
 // 播放模式：顺序播放 / 列表循环 / 单曲循环 / 随机播放
 export type PlayMode = 'ordered' | 'loop' | 'single' | 'shuffle'
 
-// 持久化快照形状：queue/index/mode/position 为播放状态，
-// revision 为服务端版本号（旧本地数据缺失时按 0 处理）
+// 持久化快照形状：只保留播放列表、当前歌曲下标与模式
 export interface PersistedState {
   queue: Track[]
   index: number
   mode: PlayMode
-  position: number
-  revision: number
 }
 
-// localStorage 持久化键：本机快照与服务端合并都以它为准
+// 本地存储键：播放列表与当前歌曲快照
 export const PLAYER_STORAGE_KEY = 'mos:player'
 
 // 合法的播放模式集合：用于恢复时校验持久化内容
@@ -31,7 +30,7 @@ const PLAY_MODES: PlayMode[] = ['ordered', 'loop', 'single', 'shuffle']
 
 // 空状态：解析失败、形状非法或下标越界时统一回退到该值
 export function emptyPlayerState(): PersistedState {
-  return { queue: [], index: -1, mode: 'ordered', position: 0, revision: 0 }
+  return { queue: [], index: -1, mode: 'ordered' }
 }
 
 // 校验并规范化标签对象：不合法时返回 null，不影响队列项本身的恢复。
@@ -60,15 +59,12 @@ function parseMediaInfo(value: unknown): MediaInfo | null {
   }
 }
 
-// 解析并校验一份播放快照（本地 JSON 或服务端响应）；
+// 解析并校验一份播放快照（本地 JSON）；
 // 返回 null 表示形状非法，调用方应保留原状态而不是清空。
+// 旧版本保存的 position/revision 等字段直接忽略，保证向后兼容。
 export function parsePlayerState(value: unknown): PersistedState | null {
   if (typeof value !== 'object' || value === null) return null
-  const { queue, index, mode, position, revision } = value as Record<string, unknown>
-
-  // revision 为可选字段：旧版本地数据没有它，按 0 处理；存在时必须是自然数
-  const rev = revision === undefined ? 0 : revision
-  if (!Number.isInteger(rev) || (rev as number) < 0) return null
+  const { queue, index, mode } = value as Record<string, unknown>
 
   // 基础形状校验：任一项不合法则整体视为非法
   if (
@@ -76,9 +72,6 @@ export function parsePlayerState(value: unknown): PersistedState | null {
     || !Number.isInteger(index)
     || typeof mode !== 'string'
     || !PLAY_MODES.includes(mode as PlayMode)
-    || typeof position !== 'number'
-    || !Number.isFinite(position)
-    || position < 0
   ) {
     return null
   }
@@ -96,26 +89,24 @@ export function parsePlayerState(value: unknown): PersistedState | null {
     })
   }
 
-  // 下标合法范围 [-1, queue.length-1]；越界时按空队列处理，但保留模式与 revision
+  // 下标合法范围 [-1, queue.length-1]；越界时按空队列处理，但保留模式
   // Number.isInteger 不是类型守卫，校验通过后显式收窄为 number
   const idx = index as number
   if (idx < -1 || idx >= tracks.length) {
-    return { ...emptyPlayerState(), mode: mode as PlayMode, revision: rev as number }
+    return { ...emptyPlayerState(), mode: mode as PlayMode }
   }
 
   return {
     queue: tracks,
     index: idx,
     mode: mode as PlayMode,
-    position,
-    revision: rev as number,
   }
 }
 
 // 读取本地快照：任何异常或不合法都按空状态处理，绝不抛错。
 export function readPersistedState(): PersistedState {
   try {
-    const raw = localStorage.getItem(PLAYER_STORAGE_KEY)
+    const raw = getLocalItem(PLAYER_STORAGE_KEY)
     if (!raw) return emptyPlayerState()
     return parsePlayerState(JSON.parse(raw) as unknown) ?? emptyPlayerState()
   } catch {
@@ -124,11 +115,24 @@ export function readPersistedState(): PersistedState {
   }
 }
 
-// 写入本地快照：存储不可用（无痕模式/配额不足）时静默忽略，不影响播放
+// 写入本地快照：存储不可用时静默忽略，不影响播放
 export function writePersistedState(state: PersistedState): void {
   try {
-    localStorage.setItem(PLAYER_STORAGE_KEY, JSON.stringify(state))
+    setLocalItem(PLAYER_STORAGE_KEY, JSON.stringify(state))
   } catch {
-    // 写盘失败不阻断播放逻辑
+    // 序列化或写盘失败不阻断播放逻辑
   }
+}
+
+// 无法播放时自动切换下一首的本地存储键：属于客户端播放偏好，默认关闭
+export const AUTO_SKIP_STORAGE_KEY = 'music-online-auto-skip-unplayable'
+
+// 读取自动跳过开关：仅显式写入 '1' 才视为开启，其余情况一律默认关闭
+export function readAutoSkipUnplayable(): boolean {
+  return getLocalItem(AUTO_SKIP_STORAGE_KEY) === '1'
+}
+
+// 写入自动跳过开关：存储不可用时静默忽略，会话内仍按传入值生效
+export function writeAutoSkipUnplayable(enabled: boolean): void {
+  setLocalItem(AUTO_SKIP_STORAGE_KEY, enabled ? '1' : '0')
 }

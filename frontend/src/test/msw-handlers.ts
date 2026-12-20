@@ -25,6 +25,14 @@ export const server = setupServer(
   // 当前用户：默认返回已登录用户 alice
   http.get('*/api/auth/me', () =>
     HttpResponse.json({ username: 'alice' })),
+  // 版本协商：默认与当前前端/客户端协议一致，避免 App 级测试出现未处理请求
+  http.get('*/api/version', () =>
+    HttpResponse.json({
+      appVersion: '0.1.4',
+      compat: { current: 1, max: 1, min: 1 },
+      compatCode: '1.1.1',
+      capabilities: ['plugins', 'version-negotiation'],
+    })),
 
   // ===== 文件 =====
   // 目录列表：默认空目录（契约为 {entries, readOnly}）

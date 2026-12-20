@@ -28,6 +28,37 @@ OUT_DIR="${OUT_DIR:-bin/release}"
 # 支持的架构：amd64 覆盖 Intel/AMD，arm64 覆盖 ARM64/鲲鹏/昇腾/64 位树莓派，armv7 覆盖 32 位 ARM
 ARCHES=(amd64 arm64 armv7)
 
+# 发布包对应三类版本，校验规则分开处理：
+#   - 服务端软件版本：VERSION 必须与 internal/version/version.json 一致
+#   - 客户端软件版本：frontend/package.json 与 frontend/electron/version.json 必须彼此一致，
+#     但允许与服务端不同（客户端可先行发版，服务端代码未动时不必跟着升版本）
+#   - 协议版本：两端 compat 必须相同，接口契约错配会直接阻断
+# 非数字版本（如 dev、git describe 的 -dirty 后缀）跳过强制校验，仅用于本地试跑。
+VERSION_NUM="${VERSION#v}"
+if [[ "$VERSION_NUM" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  META_VERSION=$(node -p "require('./internal/version/version.json').appVersion")
+  FRONTEND_VERSION=$(node -p "require('./frontend/package.json').version")
+  ELECTRON_VERSION=$(node -p "require('./frontend/electron/version.json').appVersion")
+  META_COMPAT=$(node -p "require('./internal/version/version.json').compat")
+  ELECTRON_COMPAT=$(node -p "require('./frontend/electron/version.json').compat")
+  if [ "$VERSION_NUM" != "$META_VERSION" ]; then
+    echo "服务端版本不一致：VERSION=$VERSION_NUM，服务端=$META_VERSION" >&2
+    exit 1
+  fi
+  if [ "$FRONTEND_VERSION" != "$ELECTRON_VERSION" ]; then
+    echo "客户端版本不一致：前端=$FRONTEND_VERSION，桌面壳=$ELECTRON_VERSION" >&2
+    exit 1
+  fi
+  if [ "$META_COMPAT" != "$ELECTRON_COMPAT" ]; then
+    echo "协议版本不一致：服务端=$META_COMPAT，客户端=$ELECTRON_COMPAT" >&2
+    exit 1
+  fi
+  # 客户端先行发版属于正常情况：只提示，不阻断
+  if [ "$VERSION_NUM" != "$FRONTEND_VERSION" ]; then
+    echo "提示：服务端 $VERSION_NUM 与客户端 $FRONTEND_VERSION 版本不同，协议 $META_COMPAT 一致，允许发布" >&2
+  fi
+fi
+
 # 发布包必须对应已提交代码；否则包内容与版本号可能不一致。
 # web/dist 是前端构建产物，会在下方构建时被覆盖，因此不计入「脏工作区」判断。
 if [ -n "$(git status --porcelain -- . ':(exclude)web/dist')" ] && [ "${ALLOW_DIRTY:-0}" != "1" ]; then
@@ -67,6 +98,31 @@ mkdir -p "$OUT_DIR"
 echo "==> 构建 Web 前端"
 (cd frontend && pnpm install --frozen-lockfile && pnpm build)
 
+# 发布包必须内嵌真实前端：占位页或缺失资源都会导致正式版白屏。
+# 这里在编译 Go 之前做硬校验，避免把坏包发出去。
+if ! grep -q '<div id="root"></div>' web/dist/index.html; then
+  echo "前端构建产物无效：web/dist/index.html 不是应用入口（仍是占位页）" >&2
+  exit 1
+fi
+missing_assets=0
+while IFS= read -r ref; do
+  # 去掉引号，映射到 web/dist 下的真实文件
+  ref="${ref//\"/}"
+  if [ ! -f "web/dist/${ref#/}" ]; then
+    echo "前端构建产物缺少资源：${ref}" >&2
+    missing_assets=1
+  fi
+done < <(grep -oE '"/assets/[^"]+"' web/dist/index.html || true)
+if [ "$missing_assets" = "1" ]; then
+  echo "前端构建产物不完整，已中止打包" >&2
+  exit 1
+fi
+
+# 插件 WASM 只需构建一次：产物 plugins/*/plugin.wasm 会复制进每个架构包，
+# 服务器端无需安装 Go 即可运行插件
+echo "==> 构建插件 WASM"
+scripts/build-plugins.sh
+
 # 按架构编译二进制并组装运行时 Docker 包
 build_package() {
   local arch="$1" goarch goarm
@@ -96,6 +152,8 @@ build_package() {
   cp deploy/runtime/.dockerignore "${stage}/"
   cp deploy/runtime/DEPLOY.md "${stage}/DEPLOY.md"
   cp deploy/deploy.sh "${stage}/deploy.sh"
+  # 插件：清单、WASM 与自定义页面，运行时以只读方式挂载到 /plugins
+  cp -R plugins "${stage}/plugins"
   chmod 755 "${stage}/deploy.sh" "${stage}/music-server"
 
   # 7z 会保留 Unix 可执行权限，解压后可直接运行 deploy.sh

@@ -10,6 +10,8 @@ describe('媒体工具', () => {
     expect(isVideo('b.mkv')).toBe(true)
     // 非媒体扩展名不误判
     expect(isAudio('c.txt')).toBe(false)
+    // APE 由前端 WASM 解码，也属于可识别音频
+    expect(isAudio('d.APE')).toBe(true)
     // 流地址：相对路径经 encodeURIComponent 后拼入 query（空格与中文必须保持编码形态）
     expect(streamUrl('歌 曲.mp3')).toContain(encodeURIComponent('歌 曲.mp3'))
   })

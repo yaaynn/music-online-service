@@ -1,11 +1,42 @@
 // 当前播放面板：右侧抽屉展示当前队列，支持切歌、移除单曲与清空队列；
 // 打开时锁定 Tab 焦点、支持 Esc 与遮罩关闭，关闭后把焦点还给打开前的元素
 import { useEffect, useRef, useState } from 'react'
-import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { usePlayer } from './PlayerContext'
+import { useCurrentTrackScroll } from './useCurrentTrackScroll'
 import { Button } from '../components/Button'
 // 时间格式化改为共享实现（与底部播放条同一套 mm:ss 规则）
 import { formatTime } from './formatTime'
+import { getLocalItem, setLocalItem } from '../shared/localStore'
+
+// 队列抽屉宽度：默认值加宽到 380，允许拖动左边缘在 320~760 之间调整（不超过窗口 80%）
+const DEFAULT_QUEUE_WIDTH = 380
+const MIN_QUEUE_WIDTH = 320
+const MAX_QUEUE_WIDTH = 760
+// 本地存储键：记住用户调整后的宽度
+const QUEUE_WIDTH_STORAGE_KEY = 'music-online-queue-width'
+
+// 把宽度收敛到合法区间：先按固定上下限夹紧，再限制不超过窗口宽度的 80%
+function clampQueueWidth(value: number): number {
+  const viewportMax = Math.max(
+    MIN_QUEUE_WIDTH,
+    Math.min(MAX_QUEUE_WIDTH, Math.floor(window.innerWidth * 0.8)),
+  )
+  return Math.min(viewportMax, Math.max(MIN_QUEUE_WIDTH, Math.round(value)))
+}
+
+// 读取上次保存的宽度；无记录或值非法时返回 null，由调用方回退默认宽度
+function readStoredQueueWidth(): number | null {
+  const raw = getLocalItem(QUEUE_WIDTH_STORAGE_KEY)
+  if (raw === null) return null
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) ? parsed : null
+}
+
+// 保存宽度到本地存储；存储不可用时仅本次生效
+function persistQueueWidth(value: number): void {
+  setLocalItem(QUEUE_WIDTH_STORAGE_KEY, String(value))
+}
 
 export function QueuePanel() {
   const {
@@ -20,6 +51,53 @@ export function QueuePanel() {
   const closeRef = useRef<HTMLButtonElement | null>(null)
   // 打开前的焦点元素：关闭时恢复，避免焦点丢失到 document.body
   const previousFocusRef = useRef<HTMLElement | null>(null)
+  // 队列列表容器引用：切歌时用于把当前项滚动到可视区
+  const listRef = useRef<HTMLUListElement | null>(null)
+  // 抽屉宽度：初始取本地存储值（非法则默认），并始终收敛到合法区间
+  const [width, setWidth] = useState<number>(() => clampQueueWidth(readStoredQueueWidth() ?? DEFAULT_QUEUE_WIDTH))
+  // 最新宽度的同步引用：松手落盘时读取，避免拖拽回调闭包拿到旧值
+  const widthRef = useRef(width)
+  widthRef.current = width
+  // 拖拽起点信息：按下时的指针横坐标与当时宽度，松开后置空
+  const dragRef = useRef<{ startX: number; startWidth: number } | null>(null)
+
+  // 应用新宽度并同步引用，供拖拽移动与松手落盘共用
+  const applyWidth = (next: number) => {
+    const clamped = clampQueueWidth(next)
+    widthRef.current = clamped
+    setWidth(clamped)
+  }
+
+  // 按下左边缘把手：记录起点并捕获指针，后续移动事件都落在把手自身
+  const handleResizeStart = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.preventDefault()
+    dragRef.current = { startX: e.clientX, startWidth: widthRef.current }
+    e.currentTarget.setPointerCapture?.(e.pointerId)
+  }
+
+  // 拖动把手：抽屉贴右边缘，向左拖（clientX 减小）宽度增大
+  const handleResizeMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current
+    if (drag === null) return
+    applyWidth(drag.startWidth + (drag.startX - e.clientX))
+  }
+
+  // 松开或取消拖拽：释放指针并保存最终宽度
+  const handleResizeEnd = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (dragRef.current === null) return
+    dragRef.current = null
+    e.currentTarget.releasePointerCapture?.(e.pointerId)
+    persistQueueWidth(widthRef.current)
+  }
+
+  // 键盘调整宽度：左方向键加宽、右方向键收窄，每次 16px
+  const handleResizeKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+    e.preventDefault()
+    const next = widthRef.current + (e.key === 'ArrowLeft' ? 16 : -16)
+    applyWidth(next)
+    persistQueueWidth(widthRef.current)
+  }
 
   // 打开/关闭时的焦点转移：打开记下原焦点并聚焦关闭按钮，关闭（含卸载）时恢复原焦点
   useEffect(() => {
@@ -59,7 +137,7 @@ export function QueuePanel() {
     // 只统计可用控件：队列为空时「清空队列」等按钮处于 disabled，需排除；
     // 批量选择复选框同样参与焦点循环，否则 Tab 会从复选框逃出抽屉
     const focusables = Array.from(panel.querySelectorAll<HTMLElement>(
-      'button:not([disabled]), input[type="checkbox"]:not([disabled])',
+      'button:not([disabled]), input[type="checkbox"]:not([disabled]), [role="separator"][tabindex]',
     ))
     if (focusables.length === 0) return
     const first = focusables[0]
@@ -84,6 +162,10 @@ export function QueuePanel() {
       first.focus()
     }
   }
+
+  // 切歌或队列变化时把当前播放项滚动到可视区。
+  // 必须在下方条件 return 之前调用，保证每次渲染的 Hook 数量一致
+  useCurrentTrackScroll(listRef, current?.path ?? null, queue, queueOpen)
 
   // 面板关闭时不渲染任何内容（包括遮罩）
   if (!queueOpen) return null
@@ -121,10 +203,11 @@ export function QueuePanel() {
     <>
       {/* 遮罩：点击任意空白处关闭面板 */}
       <div className="queue-backdrop" onClick={closeQueue} />
-      {/* 抽屉本体：作为模态对话框暴露给辅助技术 */}
+      {/* 抽屉本体：作为模态对话框暴露给辅助技术；宽度由拖拽/键盘调整并持久化 */}
       <aside
         ref={panelRef}
         className="queue-panel"
+        style={{ width: `${width}px` }}
         role="dialog"
         aria-modal="true"
         aria-label="当前播放"
@@ -143,6 +226,22 @@ export function QueuePanel() {
             ✕
           </button>
         </div>
+        {/* 左边缘宽度拖拽把手：支持拖动与左右方向键调整；放在头部之后保持关闭按钮仍是首个可聚焦元素 */}
+        <div
+          className="queue-resize-handle"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整播放列表宽度"
+          aria-valuemin={MIN_QUEUE_WIDTH}
+          aria-valuemax={MAX_QUEUE_WIDTH}
+          aria-valuenow={width}
+          tabIndex={0}
+          onPointerDown={handleResizeStart}
+          onPointerMove={handleResizeMove}
+          onPointerUp={handleResizeEnd}
+          onPointerCancel={handleResizeEnd}
+          onKeyDown={handleResizeKeyDown}
+        />
         {/* 统计：队列总曲目数 */}
         <p className="queue-count">共 {queue.length} 首</p>
         {/* 批量操作栏：全选与移除所选；队列为空时不渲染 */}
@@ -170,7 +269,7 @@ export function QueuePanel() {
         {queue.length === 0 ? (
           <p className="queue-empty">当前播放列表是空的</p>
         ) : (
-          <ul className="queue-list">
+          <ul className="queue-list" ref={listRef}>
             {queue.map((track, i) => {
               // 展示用的标题与歌手：标签缺失时回退文件名与"未知歌手"
               const title = track.media?.title || track.name
@@ -181,6 +280,8 @@ export function QueuePanel() {
                 <li
                   key={`${track.path}-${i}`}
                   className={`queue-item${i === currentIndex ? ' queue-item-current' : ''}`}
+                  // 供 useCurrentTrackScroll 定位当前行
+                  data-current-track={i === currentIndex ? 'true' : undefined}
                 >
                   {/* 批量选择：与主按钮同级，避免把复选框嵌进按钮 */}
                   <input

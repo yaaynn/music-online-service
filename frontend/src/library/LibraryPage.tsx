@@ -17,6 +17,7 @@ import { writeDragTracks } from '../collection/dragTracks'
 import { FavoriteAlbumButton, FavoriteArtistButton, FavoriteTrackButton } from '../collection/FavoriteButtons'
 import { useFilesChanged } from '../files/events'
 import { usePlayer } from '../player/PlayerContext'
+import { useCurrentTrackScroll } from '../player/useCurrentTrackScroll'
 import { formatTime } from '../player/formatTime'
 import type { Track } from '../player/PlayerContext'
 
@@ -165,10 +166,23 @@ function TrackList({
   showMeta?: boolean
   indent?: number
 }) {
+  // 当前播放曲目：用于高亮当前行并跟随滚动
+  const { current } = usePlayer()
+  // 列表容器引用：交给跟随滚动 hook 查找当前行
+  const listRef = useRef<HTMLDivElement | null>(null)
+  // 当前曲在本组曲目中的下标；同一曲目重复出现时以第一个为准
+  const currentIndex = current === null ? -1 : tracks.findIndex((t) => t.path === current.path)
+  // 切歌或曲目列表变化时，把当前行滚动到可视区
+  useCurrentTrackScroll(listRef, current?.path ?? null, tracks)
+
   return (
-    <div className="library-track-list">
+    <div className="library-track-list" ref={listRef}>
       {tracks.map((track, index) => (
-        <div className="library-track" key={track.path}>
+        <div
+          className={`library-track${index === currentIndex ? ' library-track-current' : ''}`}
+          key={track.path}
+          data-current-track={index === currentIndex ? 'true' : undefined}
+        >
           {/* 主按钮：整行点击播放，从当前行起播；同时作为拖拽源，可拖到顶部歌单卡片加入 */}
           <button
             type="button"

@@ -57,8 +57,11 @@ describe('歌词设置页', () => {
 
     const fontSize = await screen.findByLabelText('字号')
     expect((fontSize as HTMLInputElement).value).toBe('32')
+    // 输入框草稿在配置回填后的副作用里同步，等待其与生效字号一致
+    await waitFor(() => {
+      expect((screen.getByLabelText('字号数值') as HTMLInputElement).value).toBe('32')
+    })
     expect((screen.getByLabelText('不透明度') as HTMLInputElement).value).toBe('80')
-    expect(screen.getByText('32 px')).toBeInTheDocument()
   })
 
   it('TestUpdatesFontSize', async () => {
@@ -68,6 +71,32 @@ describe('歌词设置页', () => {
     const fontSize = await screen.findByLabelText('字号')
     fireEvent.change(fontSize, { target: { value: '36' } })
     await waitFor(() => expect(updateSettings).toHaveBeenCalledWith({ fontSize: 36 }))
+  })
+
+  it('TestUpdatesFontSizeByManualInput', async () => {
+    // 手动输入字号：失焦后提交，支持超过滑杆原上限 48 的值
+    const { updateSettings } = installBridge()
+    render(<DesktopLyricsSettingsPage />)
+    const numberInput = await screen.findByLabelText('字号数值')
+    fireEvent.change(numberInput, { target: { value: '120' } })
+    fireEvent.blur(numberInput)
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledWith({ fontSize: 120 }))
+  })
+
+  it('TestClampsManualFontSize', async () => {
+    // 越界输入收敛到 12~200：999 取 200，非法空串回退当前值且不提交
+    const { updateSettings } = installBridge()
+    render(<DesktopLyricsSettingsPage />)
+    const numberInput = await screen.findByLabelText('字号数值')
+
+    fireEvent.change(numberInput, { target: { value: '999' } })
+    fireEvent.blur(numberInput)
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledWith({ fontSize: 200 }))
+
+    fireEvent.change(numberInput, { target: { value: '' } })
+    fireEvent.blur(numberInput)
+    expect((numberInput as HTMLInputElement).value).toBe('200')
+    expect(updateSettings).toHaveBeenCalledTimes(1)
   })
 
   it('TestUpdatesColorAndLayout', async () => {

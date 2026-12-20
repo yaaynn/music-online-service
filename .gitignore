@@ -9,12 +9,17 @@ data/
 # 编译产物目录
 bin/
 
-# 前端构建产物（由 frontend/npm run build 生成，不入库；保留 index.html 占位页被跟踪）
-web/dist/*
-!web/dist/index.html
+# 前端构建产物（由 frontend/npm run build 生成，全部不入库）
+web/dist/
 
 # Electron 打包输出目录（electron-builder 生成，不入库）
 frontend/release/
+
+# 客户端内置前端副本（打包前由 scripts/sync-dist.cjs 从 web/dist 复制，不入库）
+frontend/dist/
+
+# 本地代码签名材料（自签名证书与私钥，仅本机使用，绝不入库）
+frontend/build/signing/
 
 # AI 文档目录（设计/计划等，按用户偏好排除版本控制）
 .docs/

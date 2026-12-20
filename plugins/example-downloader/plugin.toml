@@ -1,0 +1,33 @@
+# 示例下载插件：演示 WASM 插件协议
+# 插件通过核心代理下载 URL，再把文件导入音乐库的 Downloads 目录。
+id = "example-downloader"
+name = "示例下载器"
+version = "0.1.0"
+description = "演示插件：从 URL 下载音频文件并导入音乐库（需在设置中启用）"
+author = "内置示例"
+entry = "plugin.wasm"
+ui = "ui/index.html"
+
+# 能力声明：http 用于下载代理，import 用于把文件导入存储根
+permissions = ["http", "import"]
+# 允许下载的主机；"*" 表示不限制，生产环境建议收紧为具体域名
+allowed_hosts = ["*"]
+
+# 单次动作超时与下载上限
+timeout_seconds = 60
+max_download_mb = 256
+
+# 默认不启用：用户确认插件来源与权限后手动开启
+default_enabled = false
+
+[[actions]]
+id = "download"
+name = "下载音频"
+description = "输入音频 URL，下载后导入音乐库"
+
+[[config]]
+key = "defaultDir"
+label = "默认保存目录"
+type = "string"
+default = "Downloads"
+description = "导入音乐库时使用的相对目录（相对存储根）"

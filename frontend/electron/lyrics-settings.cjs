@@ -3,9 +3,9 @@
 // 避免两处校验口径不一致导致「界面显示 A、实际渲染 B」。
 const { loadSettings, updateSettings } = require('./settings.cjs')
 
-// 字号区间：设置页滑杆与歌词窗字号变量共用同一范围
+// 字号区间：设置页滑杆/手动输入与歌词窗字号变量共用同一范围
 const MIN_FONT_SIZE = 12
-const MAX_FONT_SIZE = 48
+const MAX_FONT_SIZE = 200
 const DEFAULT_FONT_SIZE = 24
 
 // 各枚举字段的合法值：非法值一律回退默认，避免脏数据把样式写成异常状态

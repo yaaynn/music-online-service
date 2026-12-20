@@ -1,6 +1,6 @@
 // 收藏页：歌曲 / 专辑 / 歌手三个标签页，支持逐条播放与整组播放。
 // 专辑与歌手收藏只保存名称快照，播放时按需拉取音乐库解析出曲目路径。
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { errorMessage } from '../api/client'
 import { fetchLibrary } from '../api/library'
@@ -9,6 +9,7 @@ import { CoverArt } from '../components/CoverArt'
 import { Button } from '../components/Button'
 import { useFilesChanged } from '../files/events'
 import { usePlayer } from '../player/PlayerContext'
+import { useCurrentTrackScroll } from '../player/useCurrentTrackScroll'
 import type { Track } from '../player/PlayerContext'
 import { AddToPlaylistButton } from './AddToPlaylist'
 import { FavoriteTrackButton, FavoriteAlbumButton, FavoriteArtistButton } from './FavoriteButtons'
@@ -32,7 +33,7 @@ function libraryToTrack(track: LibraryTrack): Track {
 
 export function FavoritesPage() {
   const { favorites, loading, loadError, refresh } = useFavorites()
-  const { play } = usePlayer()
+  const { play, current } = usePlayer()
   // 当前标签页：默认歌曲
   const [tab, setTab] = useState<Tab>('track')
   // 音乐库数据：专辑/歌手标签页需要用它解析曲目路径
@@ -116,6 +117,13 @@ export function FavoritesPage() {
   // 当前标签页的收藏数量
   const currentItems = favorites[tab]
 
+  // 歌曲列表容器：切歌时用于把当前行滚动到可视区
+  const listRef = useRef<HTMLDivElement | null>(null)
+  // 当前曲在收藏歌曲中的下标；按队列顺序与收藏列表一一对应
+  const currentIndex = current === null ? -1 : trackQueue.findIndex((t) => t.path === current.path)
+  // 仅在歌曲标签页启用跟随滚动，切歌或收藏变化后最小幅度滚动
+  useCurrentTrackScroll(listRef, current?.path ?? null, trackQueue, tab === 'track')
+
   return (
     <div className="favorites-page">
       {/* 顶部：标题与总数 */}
@@ -185,14 +193,18 @@ export function FavoritesPage() {
 
       {/* 歌曲标签页 */}
       {tab === 'track' && favorites.track.length > 0 && (
-        <div className="favorites-track-list">
+        <div className="favorites-track-list" ref={listRef}>
           {favorites.track.map((f, index) => {
             // 收藏快照只有曲名；歌手与专辑从音乐库按 path 补齐（优先单曲标签，缺失时用分组值）
             const meta = trackMeta.get(f.path)
             const title = meta?.track.media.title || f.title || f.name
             const artist = meta?.artist ?? ''
             return (
-              <div className="favorites-track" key={f.path}>
+              <div
+                className={`favorites-track${index === currentIndex ? ' favorites-track-current' : ''}`}
+                key={f.path}
+                data-current-track={index === currentIndex ? 'true' : undefined}
+              >
                 <button
                   type="button"
                   className="favorites-track-main"

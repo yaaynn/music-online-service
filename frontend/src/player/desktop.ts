@@ -6,6 +6,7 @@ import { fetchLyrics } from '../api/media'
 import { usePlayer } from './PlayerContext'
 import { lineEndTime, lineProgress, translationAt } from './lyricsTiming'
 import { subscribeLyricsChanged } from './lyricsEvents'
+import type { Compat } from '../version/compat'
 
 // 推送给主进程的载荷形状（桌面歌词窗消费）
 export interface DesktopLyricsPayload {
@@ -25,9 +26,21 @@ export interface DesktopLyricsPayload {
   lineProgress: number
 }
 
+// 桌面客户端版本信息：由 preload 同步注入，供版本门禁协商
+export interface DesktopVersionInfo {
+  // 客户端产品版本，例如 0.1.3
+  appVersion: string
+  // 客户端协议三元组
+  compat: Compat
+  // 客户端原生能力清单（证书信任、服务器设置、桌面歌词等）
+  capabilities: string[]
+}
+
 // 预加载脚本暴露的桌面能力：只含白名单方法，不含任何 Node 能力
 export interface MosDesktopApi {
   isDesktop: true
+  // 旧版 preload 没有该字段时，前端按“客户端过旧”提示
+  versionInfo?: DesktopVersionInfo
   updateLyrics(payload: DesktopLyricsPayload): void
   toggleLyricsWindow(): void
   // 订阅歌词窗转发的播放控制命令；返回取消订阅函数。
@@ -48,6 +61,17 @@ export interface MosDesktopApi {
   resetServerUrl?: () => Promise<ServerUrlResult>
   // 测试服务器地址是否可访问（只探测、不保存）；返回可直接展示的结论
   testServerUrl?: (url: string) => Promise<ServerTestResult>
+  // 读取应用内已信任的服务器证书（按 origin + SHA-256 指纹固定）
+  listTrustedCertificates?: () => Promise<TrustedCertificate[]>
+  // 撤销某个地址的证书信任；只改客户端本地记录，不影响系统钥匙串
+  revokeTrustedCertificate?: (origin: string) => Promise<CertificateRevokeResult>
+  // 本地状态存储：桌面端经主进程写入 userData 文件，跨启动保留；
+  // 可选：旧版 preload 未提供时回退 localStorage
+  localState?: {
+    get(key: string): string | null
+    set(key: string, value: string): void
+    remove(key: string): void
+  }
 }
 
 // 服务器地址保存结果：成功时返回实际生效地址，失败时返回可直接展示的错误文案
@@ -61,6 +85,27 @@ export interface ServerUrlResult {
 export interface ServerTestResult {
   ok: boolean
   message: string
+}
+
+// 应用内已信任的服务器证书：按 origin + SHA-256 指纹固定
+export interface TrustedCertificate {
+  // 协议 + 主机 + 端口，例如 https://192.168.1.10:8080
+  origin: string
+  // 归一化后的 SHA-256 指纹（AA:BB:...）
+  fingerprint: string
+  // 证书主体与颁发者常用名
+  subject: string
+  issuer: string
+  // 信任写入时间（ISO 字符串）
+  addedAt: string
+  // 证书到期时间（Unix 秒）；未知时为 0
+  expiresAt: number
+}
+
+// 撤销证书信任结果
+export interface CertificateRevokeResult {
+  ok: boolean
+  error?: string
 }
 
 declare global {

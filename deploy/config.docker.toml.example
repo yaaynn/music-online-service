@@ -20,6 +20,10 @@ cache_dir = "/cache"
 # SQLite 数据库文件路径：同目录会生成 jwt_secret
 db_path = "/data/users.db"
 
+# 插件目录（只读）与插件数据目录（可写）
+plugins_dir = "/plugins"
+plugin_data_dir = "/data/plugins"
+
 # 访问令牌有效期（小时）：默认 30 天
 access_ttl_hours = 720
 

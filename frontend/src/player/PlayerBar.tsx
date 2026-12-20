@@ -71,7 +71,7 @@ function MenuCheckIcon() {
 
 export function PlayerBar() {
   const {
-    current, playing, mode, position, duration,
+    current, playing, mode, position, duration, volume,
     toggle, stop, next, prev, setMode, seek, setVolume, toggleQueue,
   } = usePlayer()
   // 均衡器：入口按钮与启用态提示（无 Provider 时为 null）
@@ -318,7 +318,7 @@ export function PlayerBar() {
             </div>
           )}
         </div>
-        {/* 音量条：0~1，改动直接作用到 audio 元素 */}
+        {/* 音量条：0~1，受控于上下文中的本地音量偏好，改动立即生效并落盘 */}
         <input
           type="range"
           className="player-volume"
@@ -326,7 +326,7 @@ export function PlayerBar() {
           min={0}
           max={1}
           step="any"
-          defaultValue={1}
+          value={volume}
           onChange={(e) => { setVolume(Number(e.target.value)) }}
         />
         {/* 桌面歌词入口：仅 Electron 壳内渲染（Web 端不存在 mosDesktop），

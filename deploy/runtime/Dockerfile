@@ -7,9 +7,9 @@ FROM alpine:3.21
 # ca-certificates：访问在线歌词源（HTTPS）必需；tzdata：日志与元数据时间正确
 RUN apk add --no-cache ca-certificates tzdata
 
-# 专用低权限用户：UID/GID 固定 10001，便于宿主机目录授权
-RUN addgroup -S -g 10001 music \
-    && adduser -S -D -H -u 10001 -G music music
+# 专用低权限用户：UID/GID 固定 1000，便于宿主机目录授权
+RUN addgroup -S -g 1000 music \
+    && adduser -S -D -H -u 1000 -G music music
 
 WORKDIR /app
 # 仅复制已编译好的二进制；无需 Go/Node 工具链

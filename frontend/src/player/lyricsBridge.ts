@@ -10,7 +10,7 @@ export type LyricsCommand = 'prev' | 'next' | 'toggle'
 
 // 歌词外观设置：字段与主进程 lyrics-settings.cjs 的默认值一一对应
 export interface LyricsConfig {
-  // 字号（px），主进程限制在 12~48
+  // 字号（px），主进程限制在 12~200
   fontSize: number
   // 字体族预设，具体字体栈由渲染页映射
   fontFamily: 'system' | 'pingfang' | 'songti' | 'kaiti'
